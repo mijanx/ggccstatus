@@ -1,0 +1,10 @@
+Spike and empty baseline, Zig 0.17.1, ReleaseSafe, stripped, single-threaded, built on 2026-12-04.
+Bytes  File
+1808 empty-aarch64-linux
+3072 empty-aarch64-windows.exe
+1936 empty-x86_64-linux
+3072 empty-x86_64-windows.exe
+6704 spike-aarch64-linux
+9728 spike-aarch64-windows.exe
+7200 spike-x86_64-linux
+69120 spike-x86_64-windows.exe

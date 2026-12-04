@@ -1,0 +1,8 @@
+Spike built WITHOUT the custom panic handler (Zig default), x86_64-windows, ReleaseSafe, stripped.
+Size: 460288 bytes
+kernel32.dll: CreateProcessW, ExitProcess, GetStdHandle, ReadFile, WriteFile
+ntdll.dll: LdrGetProcedureAddress, LdrLoadDll, LdrUnloadDll, NtAllocateVirtualMemory, NtCancelIoFileEx, NtClose, NtCreateFile, NtCreateNamedPipeFile, NtCreateSection, NtDelayExecution, NtDeviceIoControlFile, NtFlushBuffersFile, NtFreeVirtualMemory, NtFsControlFile, NtLockFile, NtMapViewOfSection, NtOpenFile, NtQueryAttributesFile, NtQueryDirectoryFile, NtQueryInformationFile, NtQueryInformationProcess, NtQueryInformationThread, NtQueryObject, NtQuerySystemInformation, NtQueryVolumeInformationFile, NtReadFile, NtSetInformationFile, NtSetInformationObject, NtSetInformationVirtualMemory, NtTerminateProcess, NtUnlockFile, NtUnmapViewOfSection, NtWaitForAlertByThreadId, NtWaitForSingleObject, NtWriteFile, RtlEnterCriticalSection, RtlEqualUnicodeString, RtlExitUserProcess, RtlGetCurrentDirectory_U, RtlGetFullPathName_U, RtlGetSystemTimePrecise, RtlLeaveCriticalSection, RtlQueryPerformanceCounter, RtlQueryPerformanceFrequency, RtlReportSilentProcessExit, RtlSetCurrentDirectory_U, RtlUpcaseUnicodeChar
+FAILED: run-time loader import ntdll.dll!LdrGetProcedureAddress; run-time loader import ntdll.dll!LdrLoadDll
+
+Spike as committed (custom panic handler). Size: 69120 bytes
+kernel32.dll: ExitProcess, GetStdHandle, ReadFile, WriteFile

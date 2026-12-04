@@ -1,0 +1,124 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-linux
+            exe: ""
+            py: python3
+            bench_extra: "--rusage-launcher zig-out/spike/rusage-x86_64-linux"
+          - os: windows-2025
+            target: x86_64-windows
+            exe: ".exe"
+            py: python
+            bench_extra: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only the downloaded archive is cached; get-zig.sh checks its SHA-256 before every extraction.
+      - name: Cache the Zig archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain/archive
+          key: zig-archive-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/get-zig.sh') }}
+
+      - name: Install pinned Zig (hash-verified)
+        run: bash tools/get-zig.sh
+
+      - name: Build spike and empty baseline for every target
+        run: |
+          for t in x86_64-windows aarch64-windows x86_64-linux aarch64-linux; do
+            bash tools/build-spike.sh "$t"
+          done
+
+      - name: Spike output on every fixture
+        run: |
+          for f in fixtures/*.json; do
+            out="$(./zig-out/spike/spike-${{ matrix.target }}${{ matrix.exe }} < "$f")"
+            echo "$f -> $out"
+            if [ "$out" != "ggccstatus spike: Fable 5.2" ]; then echo "unexpected output"; exit 1; fi
+          done
+
+      - name: Import table (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          python -I tools/pe-imports.py zig-out/spike/spike-x86_64-windows.exe --allow kernel32.dll --require kernel32.dll
+          python -I tools/pe-imports.py zig-out/spike/spike-aarch64-windows.exe --allow kernel32.dll --require kernel32.dll
+
+      - name: Static linking and syscall profile (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          file zig-out/spike/spike-x86_64-linux
+          deps="$(ldd zig-out/spike/spike-x86_64-linux 2>&1 || true)"
+          case "$deps" in *'=>'*) echo "spike is dynamically linked: $deps"; exit 1 ;; esac
+          if ! command -v strace >/dev/null; then sudo apt-get update -q && sudo apt-get install -y -q strace; fi
+          strace -f -c -o strace.txt ./zig-out/spike/spike-x86_64-linux < fixtures/01-plain-rl-ctx-prompted-cache.json
+          cat strace.txt
+          mkdir -p bench-out && cp strace.txt bench-out/strace-${{ matrix.target }}.txt
+          # The launcher must run both binaries and report a sane peak: well under 2 MB. Zero is
+          # allowed, because the kernel accounts resident pages in batches and a tiny program can
+          # exit before the first batch is recorded.
+          for name in empty spike; do
+            code=0
+            ./zig-out/spike/rusage-x86_64-linux "./zig-out/spike/$name-x86_64-linux" \
+              < fixtures/01-plain-rl-ctx-prompted-cache.json 2> rusage.txt || code=$?
+            echo "$name: launcher exit $code: $(cat rusage.txt)"
+            peak="$(sed -n 's/.*maxrss_kb=\([0-9]*\).*/\1/p' rusage.txt | tail -n1)"
+            if [ "$code" -ne 0 ] || [ -z "$peak" ] || [ "$peak" -ge 2048 ]; then
+              echo "implausible result for $name: peak '$peak' KB"; exit 1
+            fi
+          done
+          # And it must really measure memory: a program that fills 64 MB has to show at least half of it.
+          "$PWD/zig-out/spike/rusage-x86_64-linux" /usr/bin/python3 -I -c 'b = bytes(range(256)) * (1 << 18)' 2> rusage.txt
+          cat rusage.txt
+          peak="$(sed -n 's/.*maxrss_kb=\([0-9]*\).*/\1/p' rusage.txt | tail -n1)"
+          if [ -z "$peak" ] || [ "$peak" -le 32768 ]; then echo "launcher under-reports memory: '$peak' KB"; exit 1; fi
+
+      - name: Benchmark
+        run: |
+          ${{ matrix.py }} -I bench/bench.py --fixture fixtures/01-plain-rl-ctx-prompted-cache.json --runs 1000 --cold-runs 10 \
+            --candidate empty=zig-out/spike/empty-${{ matrix.target }}${{ matrix.exe }} \
+            --candidate spike=zig-out/spike/spike-${{ matrix.target }}${{ matrix.exe }} \
+            ${{ matrix.bench_extra }} \
+            --out bench-out/${{ matrix.target }}.md --json bench-out/${{ matrix.target }}.json
+          cat bench-out/${{ matrix.target }}.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Linux CPU and memory columns are real
+        if: runner.os == 'Linux'
+        run: |
+          python3 -I - bench-out/${{ matrix.target }}.json <<'PY'
+          import json, sys
+          for name, c in json.load(open(sys.argv[1]))["candidates"].items():
+              peak, cpu = c["peak_kb"], c["cpu_us"]
+              print(name, "peak", peak and peak["median"], "KB; cpu", cpu and cpu["median"], "us")
+              if not peak or not cpu or not (0 <= peak["median"] < 2048):
+                  sys.exit(f"{name}: Linux CPU or peak memory was not measured, or is implausible")
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.target }}
+          path: bench-out/

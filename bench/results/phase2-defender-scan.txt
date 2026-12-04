@@ -1,0 +1,7 @@
+Command: MpCmdRun.exe -Scan -ScanType 3 -File zig-out/spike/spike-x86_64-windows.exe -DisableRemediation
+Date: 2026-12-04
+SHA-256 of the scanned file: 01938ecee9379034701e8d1f2610e5de7a2ea7f0fc9999b07519d135066d11b2
+
+Scan starting...
+Scan finished.
+Scanning zig-out\spike\spike-x86_64-windows.exe found no threats.
