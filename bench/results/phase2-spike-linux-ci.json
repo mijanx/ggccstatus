@@ -1,0 +1,81 @@
+{
+ "host": {
+  "system": "Linux",
+  "release": "7.0.0-1020-azure",
+  "machine": "x86_64",
+  "python": "3.12.3"
+ },
+ "fixture": "01-plain-rl-ctx-prompted-cache.json",
+ "runs": 1000,
+ "cold_runs": 10,
+ "candidates": {
+  "empty": {
+   "size_bytes": 1936,
+   "wrapped_us": {
+    "min": 910.463,
+    "median": 963.346,
+    "p90": 1014.828,
+    "mean": 976.5917979999999
+   },
+   "direct_us": {
+    "min": 258.273,
+    "median": 274.943,
+    "p90": 324.873,
+    "mean": 285.97176
+   },
+   "cpu_us": {
+    "min": 121.0,
+    "median": 133.0,
+    "p90": 151.0,
+    "mean": 138.227
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 0.0,
+    "median": 0.0,
+    "p90": 0.0,
+    "mean": 0.0
+   },
+   "cold_us": {
+    "min": 292.374,
+    "median": 300.9015,
+    "p90": 347.877,
+    "mean": 313.688
+   }
+  },
+  "spike": {
+   "size_bytes": 7200,
+   "wrapped_us": {
+    "min": 963.622,
+    "median": 1018.874,
+    "p90": 1072.052,
+    "mean": 1031.438306
+   },
+   "direct_us": {
+    "min": 299.996,
+    "median": 318.0375,
+    "p90": 370.33,
+    "mean": 334.221227
+   },
+   "cpu_us": {
+    "min": 159.0,
+    "median": 173.5,
+    "p90": 201.0,
+    "mean": 181.222
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 0.0,
+    "median": 0.0,
+    "p90": 0.0,
+    "mean": 0.0
+   },
+   "cold_us": {
+    "min": 342.639,
+    "median": 352.058,
+    "p90": 377.19,
+    "mean": 355.6351
+   }
+  }
+ }
+}

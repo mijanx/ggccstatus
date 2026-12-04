@@ -1,0 +1,1 @@
+ctx ▍░░░░░░░ 5%  claude-fable-5-2  ~/src/app  main

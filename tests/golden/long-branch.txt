@@ -1,0 +1,1 @@
+ctx ██████▋░ 83%  5h ███████▎ 91% ▲41 2h30m  7d █████▏░░ 64% ▲23 4d3h  Fable 5.2 high  ~/src/app  team/release-42/1234_ExampleLongBranchName-with… +1204 -377  2h1m  v2.1.336

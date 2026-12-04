@@ -1,0 +1,1 @@
+ctx ░░░░░░░░ –  Fable 5.2 medium  C:\Dev\repo\.claude\worktrees\wt-1  feature/example-topic  <1m  v2.1.336

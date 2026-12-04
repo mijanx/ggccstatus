@@ -46,12 +46,15 @@ def name_for(s, order):
     return f"{order:02d}-" + "-".join(parts)
 
 
-def scrub(o):
+def scrub(o, names=()):
+    """Replace personal paths, ids and names. `names` are literal strings to replace with wt-1."""
     if isinstance(o, dict):
-        return {k: scrub(v) for k, v in o.items()}
+        return {k: scrub(v, names) for k, v in o.items()}
     if isinstance(o, list):
-        return [scrub(v) for v in o]
+        return [scrub(v, names) for v in o]
     if isinstance(o, str):
+        for name in names:
+            o = o.replace(name, "wt-1")
         home = os.path.expanduser("~")
         user = os.path.basename(home)
         o = o.replace(home, "C:" + BS + "Users" + BS + "user")
@@ -59,8 +62,9 @@ def scrub(o):
         o = o.replace("C--Users-" + user, "C--Users-user")
         o = re.sub(r"(?i)(C:[\\/]Dev[\\/])[^\\/]+", lambda m: m.group(1) + "repo", o)
         o = re.sub(r"C--Dev-.+?--claude", "C--Dev-repo--claude", o)
-        o = re.sub(r"ADO-\d+", "wt-1", o)
-        o = re.sub(r"bgdocs", "docs", o)
+        # Worktree directory names and document folders can carry ticket ids or project names.
+        o = re.sub(r"(worktrees[\\/-]+)[^\\/\"]+", lambda m: m.group(1) + "wt-1", o)
+        o = re.sub(r"(?<=[\\/])[a-z]+docs$", "docs", o)
         o = UUID.sub("00000000-0000-4000-8000-000000000000", o)
         o = re.sub(r"\\s\\\d+\\scratchpad", lambda m: BS + "s" + BS + "0" + BS + "scratchpad", o)
     return o
@@ -78,7 +82,10 @@ def main():
     for old in glob.glob("fixtures/*.json"):
         os.remove(old)
     for order, (s, path) in enumerate(seen.items(), 1):
-        d = scrub(load(path))
+        raw = load(path)
+        # The worktree name appears as a value and inside several paths; replace it everywhere.
+        worktree = (raw.get("workspace") or {}).get("git_worktree")
+        d = scrub(raw, (worktree,) if worktree else ())
         if "session_name" in d:
             d["session_name"] = "Example session name"
         out = f"fixtures/{name_for(s, order)}.json"

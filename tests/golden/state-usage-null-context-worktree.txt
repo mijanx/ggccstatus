@@ -1,0 +1,1 @@
+ctx ░░░░░░░░ –  5h ▊░░░░░░░ 9% 3h53m  7d ▍░░░░░░░ 5% 6d2h  Fable 5.2 medium  C:\Dev\repo\.claude\worktrees\wt-1  team/release-42/1234_ExampleLongBranchName  <1m  v2.1.336

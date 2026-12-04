@@ -2,8 +2,10 @@
 # TEMPORARY fixture capture for ggccstatus phase 1.
 # Saves the exact stdin bytes Claude Code sends to the statusline command,
 # plus a little spawn metadata, then renders with the existing statusline.
-dir="C:/Users/you/source/ggccstatus/fixtures/raw"
-orig="C:/Users/you/.local/bin/previous.exe"
+# Set GGCC_CAPTURE_ORIG to the statusline command that should keep rendering while capturing.
+dir="$(cd "$(dirname "$0")/.." && pwd)/fixtures/raw"
+orig="${GGCC_CAPTURE_ORIG:-$HOME/.local/bin/previous.exe}"
+mkdir -p "$dir"
 
 printf -v ts '%(%Y%m%dT%H%M%S)T' -1
 base="$dir/$ts-$$-$RANDOM"

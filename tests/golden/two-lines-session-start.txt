@@ -1,0 +1,2 @@
+ctx ░░░░░░░░ –
+Fable 5.2 medium  ~\source\ggccstatus  main  <1m  v2.1.336

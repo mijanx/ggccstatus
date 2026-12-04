@@ -122,3 +122,37 @@ jobs:
         with:
           name: bench-${{ matrix.target }}
           path: bench-out/
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            py: python3
+          - os: windows-2025
+            py: python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache the Zig archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain/archive
+          key: zig-archive-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/get-zig.sh') }}
+
+      - name: Install pinned Zig (hash-verified)
+        run: bash tools/get-zig.sh
+
+      - name: Unit, golden, truncation and mutation tests (safety on)
+        run: bash tools/test.sh
+
+      - name: Golden files are up to date
+        run: ${{ matrix.py }} -I tools/golden.py --check
