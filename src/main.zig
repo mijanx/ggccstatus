@@ -15,6 +15,16 @@ pub const panic = @import("panic.zig");
 // non-zero status, so they are switched off.
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .signal_stack_size = null };
 
+/// The test-hooks build (src/main_testhooks.zig) honours GGCC_TEST_NOW and GGCC_TEST_PANIC.
+const test_hooks = @hasDecl(@import("root"), "ggcc_test_hooks");
+
+/// Deliberately indexes past the end of a one-element slice with an index only known at run time.
+fn tripSafetyCheck(n: usize) u8 {
+    var cell = [_]u8{0};
+    const s: []u8 = &cell;
+    return s[n];
+}
+
 const stdin_cap = 64 * 1024;
 
 fn parseInt(s: []const u8) ?i64 {
@@ -45,6 +55,9 @@ pub fn run() void {
         }
     }
 
+    // Run by hand in a terminal: explain instead of waiting for input that will never come.
+    if (os.stdinIsConsole()) return os.writeStdout(flags.help_text);
+
     var in_buf: [stdin_cap]u8 = undefined;
     const data = in_buf[0..os.readStdin(&in_buf)];
     var input: scan.Input = undefined;
@@ -52,6 +65,10 @@ pub fn run() void {
 
     var env = render.Env{ .now = os.now(), .windows = os.is_windows };
     var small: [32]u8 = undefined;
+    if (test_hooks) {
+        if (os.getenv("GGCC_TEST_NOW", &small)) |v| env.now = parseInt(v) orelse env.now;
+        if (os.getenv("GGCC_TEST_PANIC", &small)) |v| _ = tripSafetyCheck(v.len + data.len + 1);
+    }
     if (os.getenv("COLUMNS", &small)) |v| {
         if (parseInt(v)) |n| {
             if (n > 0 and n < 100_000) env.columns = @intCast(n);

@@ -32,6 +32,7 @@ const win = struct {
     ) callconv(.winapi) HANDLE;
     extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) i32;
     extern "kernel32" fn SetErrorMode(mode: u32) callconv(.winapi) u32;
+    extern "kernel32" fn GetConsoleMode(h: HANDLE, mode: *u32) callconv(.winapi) i32;
 
     const STD_INPUT_HANDLE: u32 = @bitCast(@as(i32, -10));
     const STD_OUTPUT_HANDLE: u32 = @bitCast(@as(i32, -11));
@@ -83,6 +84,20 @@ pub fn initPosix(args: []const [*:0]const u8, environ: []const [*:0]const u8) vo
 }
 
 // ---- standard streams -------------------------------------------------------------------------
+
+/// True when stdin is an interactive console rather than a pipe or file.
+pub fn stdinIsConsole() bool {
+    if (is_windows) {
+        // GetConsoleMode succeeds only on a real console handle. (The file type alone is not
+        // enough: the null device is a character device too.)
+        var mode: u32 = 0;
+        return win.GetConsoleMode(win.GetStdHandle(win.STD_INPUT_HANDLE), &mode) != 0;
+    }
+    // TCGETS succeeds only on a terminal. The buffer is larger than any termios layout.
+    var termios: [64]u8 align(8) = undefined;
+    const TCGETS = 0x5401;
+    return rc(linux.ioctl(0, TCGETS, @intFromPtr(&termios))) == 0;
+}
 
 /// Read stdin until end of input or until `buf` is full; anything beyond is drained and discarded
 /// so the writer never blocks on a full pipe. Returns the number of bytes stored.

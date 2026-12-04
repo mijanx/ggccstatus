@@ -2,8 +2,9 @@
 
   python -I tools/e2e.py [--target x86_64-windows]
 
-Runs the release binary as a real process: stdin handling, arguments, environment, the git
-branch reader on real directory trees, and the shell wrapper Claude Code uses.
+Runs the release binary and the test-hooks binary as real processes: stdin handling, the flag
+set, environment, the git branch reader on real directory trees, the panic path, the shell
+wrappers Claude Code can use, and byte-exact golden output with a fixed clock.
 """
 import json
 import os
@@ -25,6 +26,8 @@ def host_target():
 TARGET = sys.argv[sys.argv.index("--target") + 1] if "--target" in sys.argv else host_target()
 EXT = ".exe" if TARGET.endswith("windows") else ""
 RELEASE = os.path.join(ROOT, "zig-out", "bin", f"ggccstatus-{TARGET}{EXT}")
+HOOKS = os.path.join(ROOT, "zig-out", "bin", f"ggccstatus-testhooks{EXT}")
+T0 = "1796341000"  # the clock used by tests/cases.zig
 
 failures = []
 count = 0
@@ -69,13 +72,18 @@ def fixture(name):
     return open(os.path.join(ROOT, "fixtures", name), "rb").read()
 
 
+def golden(name):
+    return open(os.path.join(ROOT, "tests", "golden", name + ".txt"), "rb").read()
+
+
 def test_fixtures():
     for f in sorted(os.listdir(os.path.join(ROOT, "fixtures"))):
         if not f.endswith(".json"):
             continue
-        code, out, err = run(RELEASE, fixture(f))
-        check(f"fixture {f}", code == 0 and one_line(out) and err == b"", repr((code, out[:80], err[:80])))
-        check(f"fixture {f} shows the model", b"Fable 5.2" in out, repr(out[:120]))
+        for exe in (RELEASE, HOOKS):
+            code, out, err = run(exe, fixture(f))
+            check(f"fixture {f}", code == 0 and one_line(out) and err == b"", repr((code, out[:80], err[:80])))
+            check(f"fixture {f} shows the model", b"Fable 5.2" in out, repr(out[:120]))
 
 
 def test_bad_input():
@@ -93,15 +101,15 @@ def test_bad_input():
         check(f"bad input: {name}", code == 0 and one_line(out) and err == b"", repr((code, out[:80], err[:80])))
         check(f"bad input: {name} is flagged", b"!json" in out, repr(out[:120]))
         check(f"bad input: {name} has no control bytes", all(b >= 0x20 for b in out[:-1]), repr(out[:120]))
-    code, out, _ = run(RELEASE, b"")
-    check("empty stdin gives the fallback line", out == b"ggccstatus !json\n", repr(out))
-    # The oversized document is cut at 64 KiB, so its late field must not appear.
-    code, out, _ = run(RELEASE, cases["oversized valid document"])
-    check("input beyond the buffer is discarded", b"Late" not in out, repr(out))
+        if name == "empty":
+            check("empty stdin gives the fallback line", out == b"ggccstatus !json\n", repr(out))
+        if name == "oversized valid document":
+            # The document is cut at 64 KiB, so its late field must not appear.
+            check("input beyond the buffer is discarded", b"Late" not in out, repr(out))
 
 
 def test_arguments():
-    """Arguments reach the flag parser on both platforms (the flag set itself is tested in phase 5)."""
+    """Arguments and environment variables reach the program on both platforms."""
     data = fixture("01-plain-rl-ctx-prompted-cache.json")
     code, out, _ = run(RELEASE, data, ["--segments=ctx+model", "--bar=0"])
     check("arguments are applied", out == b"ctx 12%  Fable 5.2\n", repr(out))
@@ -126,9 +134,8 @@ def test_arguments():
 
 def test_shell_wrapper():
     """Through a shell, as Claude Code runs the command: Git Bash on Windows (the form captured in
-    PLAN.md 2.4), /bin/sh on Linux. PowerShell pass-through is tested with the flag set in phase 5."""
+    PLAN.md 2.4) and PowerShell (its fallback when Git Bash is absent), /bin/sh on Linux."""
     data = fixture("01-plain-rl-ctx-prompted-cache.json")
-    exe = RELEASE.replace("\\", "/")
     if IS_WIN:
         shell = os.environ.get("GGCC_BASH", r"C:\Program Files\Git\bin\bash.exe")
         if not os.path.exists(shell):
@@ -136,11 +143,161 @@ def test_shell_wrapper():
             return
     else:
         shell = "/bin/sh"
-    direct = run(RELEASE, data, ["--lines=2", "--segments=ctx+5h+7d+model", "--bar=12"])
+    # The test-hooks build with a fixed clock, so a minute boundary cannot fall between two runs.
+    exe = HOOKS.replace("\\", "/")
+    direct = run(HOOKS, data, ["--lines=2", "--segments=ctx+5h+7d+model", "--bar=12"], env=base_env(GGCC_TEST_NOW=T0))
+    check("the direct run for the wrapper comparison is sane", direct[0] == 0 and direct[1].count(b"\n") == 2 and b"3h53m" in direct[1], repr(direct[1]))
     p = subprocess.run([shell, "-c", f"{exe} --lines=2 --segments=ctx+5h+7d+model --bar=12"], input=data,
-                       capture_output=True, env=base_env(), timeout=30)
+                       capture_output=True, env=base_env(GGCC_TEST_NOW=T0), timeout=30)
     check("shell wrapper gives the same output as a direct run", p.returncode == 0 and p.stdout == direct[1] and b"!flag" not in p.stdout,
           repr((p.stdout, direct[1])))
+    if IS_WIN:
+        ps = shutil.which("powershell")
+        check("PowerShell is available for the pass-through test", ps is not None)
+        if ps:
+            # PowerShell does not start reliably from a stripped environment, so this one test
+            # inherits the caller's and overrides only what the comparison depends on.
+            ps_env = dict(os.environ, COLUMNS="200", NO_COLOR="1", GGCC_TEST_NOW=T0)
+            for name in ("GIT_DIR", "GIT_CEILING_DIRECTORIES", "CLAUDE_CONFIG_DIR"):
+                ps_env.pop(name, None)
+            p = subprocess.run([ps, "-NoProfile", "-Command", f"& '{exe}' --lines=2 --segments=ctx+5h+7d+model --bar=12"],
+                               input=data, capture_output=True, env=ps_env, timeout=120)
+            check("PowerShell passes the flags through unchanged",
+                  p.returncode == 0 and p.stdout.replace(b"\r\n", b"\n") == direct[1] and b"!flag" not in p.stdout,
+                  repr((p.stdout, direct[1])))
+
+
+def test_flag_set():
+    """Every flag in PLAN.md 6.7, through a real command line."""
+    data = fixture("01-plain-rl-ctx-prompted-cache.json")
+    code, out, _ = run(RELEASE, args=["--version"])
+    check("--version", code == 0 and out.startswith(b"ggccstatus ") and one_line(out), repr(out))
+    code, out, _ = run(RELEASE, args=["--help"])
+    check("--help", code == 0 and b"--segments" in out and b"statusLine" in out, repr(out[:80]))
+    code, out, _ = run(RELEASE, data, ["--lines=2"])
+    check("--lines=2 prints two lines", code == 0 and out.count(b"\n") == 2 and b"!flag" not in out, repr(out))
+    code, out, _ = run(RELEASE, data, ["--lines=1"])
+    check("--lines=1 prints one line", code == 0 and out.count(b"\n") == 1 and b"!flag" not in out, repr(out))
+    code, out, _ = run(RELEASE, data, ["--lines=9", "--color=mauve"])
+    check("invalid values show !flag and keep the defaults", code == 0 and b"!flag" in out and out.count(b"\n") == 1, repr(out))
+    code, out, _ = run(RELEASE, data, ["--ascii"])
+    check("--ascii draws with ASCII", code == 0 and all(b < 0x80 for b in out) and b"#" in out and b"!flag" not in out, repr(out))
+    # Context is 12% in this fixture: 4 cells give half a cell, 16 cells give two full cells less an eighth.
+    code, out, _ = run(RELEASE, data, ["--bar=4", "--segments=ctx"])
+    check("--bar=4", out.decode() == "ctx \u258c\u2591\u2591\u2591 12%\n", repr(out))
+    code, out, _ = run(RELEASE, data, ["--bar=16", "--segments=ctx"])
+    check("--bar=16", out.decode() == "ctx \u2588\u2589" + "\u2591" * 14 + " 12%\n", repr(out))
+    code, out, _ = run(RELEASE, data, ["--bar=0", "--segments=ctx"])
+    check("--bar=0", out == b"ctx 12%\n", repr(out))
+    for seg, expected in (("ctx", "ctx \u2588\u2591\u2591\u2591\u2591\u2591\u2591\u2591 12%"),
+                          ("5h", None), ("7d", None), ("model", "Fable 5.2"), ("effort+model", "Fable 5.2 medium"),
+                          ("cwd", None), ("lines", "+321 -50"), ("elapsed", "54m"), ("version", "v2.1.336")):
+        code, out, _ = run(RELEASE, data, [f"--segments={seg}"])
+        text = out.decode().rstrip("\n")
+        ok = code == 0 and one_line(out) and "!flag" not in text and (expected is None or text == expected)
+        check(f"--segments={seg}", ok, repr(text))
+    for bad in ("--segments=ctx+nope", "--segments=", "--segments=ctx,model", "--bar=3", "--padding=9", "--lines=0"):
+        code, out, _ = run(RELEASE, data, [bad])
+        check(f"{bad} shows !flag and renders with the default", code == 0 and one_line(out) and b"!flag" in out and b"Fable 5.2" in out, repr(out[-60:]))
+    code, out, _ = run(RELEASE, data, ["--segments=5h+7d"])
+    check("--segments=5h+7d shows both windows and nothing else",
+          out.decode().startswith("5h ") and "  7d " in out.decode() and "ctx" not in out.decode() and "Fable" not in out.decode(), repr(out))
+    code, out, _ = run(RELEASE, data, ["--segments=profile+model"], env=base_env(CLAUDE_CONFIG_DIR=os.path.join(os.sep, "x", ".claude-work")))
+    check("--segments=profile+model", out == b"Fable 5.2  [work]\n", repr(out))
+    code, out, _ = run(RELEASE, data, ["--padding=0"], env=base_env(COLUMNS="60"))
+    wide = len(out.decode()) - 1
+    check("--padding=0 leaves the default width", code == 0 and 60 - 4 - 16 < wide <= 60 - 4, repr(out))
+    code, out, _ = run(RELEASE, data, ["--padding=8"], env=base_env(COLUMNS="60"))
+    check("--padding narrows the line", code == 0 and len(out.decode()) - 1 <= 60 - 4 - 16, repr(out))
+    code, out, _ = run(RELEASE, data, ["--ascii"] * 32)
+    check("32 flags are accepted", code == 0 and b"!flag" not in out, repr(out[-40:]))
+    code, out, _ = run(RELEASE, data, ["--ascii"] * 33)
+    check("a 33rd flag shows !flag", code == 0 and b"!flag" in out, repr(out[-40:]))
+    env = base_env(NO_COLOR=None)
+    for mode, marker in (("16", b"\x1b[32m"), ("256", b"\x1b[38;5;"), ("true", b"\x1b[38;2;"), ("auto", b"\x1b[32m")):
+        code, out, _ = run(RELEASE, data, [f"--color={mode}"], env=env)
+        check(f"--color={mode}", code == 0 and marker in out and b"!flag" not in out, repr(out[:60]))
+    code, out, _ = run(RELEASE, data, ["--color=none"], env=env)
+    check("--color=none", b"\x1b" not in out and b"!flag" not in out, repr(out[:60]))
+    code, out, _ = run(RELEASE, data, ["--color=true"])
+    check("NO_COLOR wins over --color", b"\x1b" not in out, repr(out[:60]))
+    # A flag that a POSIX-emulating shell has rewritten into a path is just an unknown argument.
+    code, out, _ = run(RELEASE, data, ["C:/Program Files/Git/lines=2"])
+    check("a path-mangled flag shows !flag", code == 0 and b"!flag" in out and out.count(b"\n") == 1, repr(out[-40:]))
+
+
+def test_hooks_build():
+    data = fixture("01-plain-rl-ctx-prompted-cache.json")
+    code, out, err = run(HOOKS, data, env=base_env(GGCC_TEST_PANIC="1"))
+    check("a failed safety check prints the panic line and exits 0",
+          code == 0 and out == b"ggccstatus !panic\n" and err == b"", repr((code, out, err)))
+    code, out, _ = run(RELEASE, data, env=base_env(GGCC_TEST_PANIC="1", GGCC_TEST_NOW="1"))
+    check("the release build ignores the test hooks", code == 0 and b"!panic" not in out and b"Fable 5.2" in out, repr(out))
+    release_bytes = open(RELEASE, "rb").read()
+    check("the release binary does not contain the hook names", b"GGCC_TEST" not in release_bytes
+          and "GGCC_TEST".encode("utf-16-le") not in release_bytes)
+
+    # Byte-exact golden output through the whole program, with the clock fixed. The cases whose
+    # environment can be reproduced from outside: no branch, and paths that suit the host.
+    if IS_WIN:
+        env = base_env(GGCC_TEST_NOW=T0, USERPROFILE=r"C:\Users\user", GIT_CEILING_DIRECTORIES="C:\\")
+        for fx, name in (("01-plain-rl-ctx-prompted-cache.json", "state-not-in-git-repo"),
+                         ("03-plain-no-rl-ctx-null.json", "state-session-start-not-in-git-repo")):
+            # --no-git: these cases have no branch, whatever happens to exist at that path here.
+            code, out, _ = run(HOOKS, fixture(fx), ["--no-git"], env=env)
+            check(f"golden match end to end: {name}", out == golden(name), repr((out, golden(name))))
+    for name, stdin, args, env in (
+        ("state-malformed-empty", b"", [], {}),
+        ("state-malformed-not-json", b"<html>502 Bad Gateway</html>", [], {}),
+        ("state-bad-flag-and-malformed", b"", ["--nope"], {}),
+        ("state-malformed-empty-width-14", b"", [], {"COLUMNS": "14"}),
+        ("state-bad-flag-and-malformed-width-14", b"", ["--nope"], {"COLUMNS": "14"}),
+    ):
+        code, out, _ = run(HOOKS, stdin, args, env=base_env(GGCC_TEST_NOW=T0, **env))
+        check(f"golden match end to end: {name}", out == golden(name), repr((out, golden(name))))
+    one_window = (b'{"model":{"display_name":"Opus"},"context_window":{"used_percentage":20},'
+                  b'"rate_limits":{"seven_day":{"used_percentage":33,"resets_at":1796868000}}}')
+    code, out, _ = run(HOOKS, one_window, env=base_env(GGCC_TEST_NOW=T0))
+    check("golden match end to end: state-one-window-missing", out == golden("state-one-window-missing"), repr(out))
+    code, out, _ = run(HOOKS, one_window, env=base_env(GGCC_TEST_NOW="1796868001"))
+    check("the fixed clock drives the countdown: past the reset there is none", b"6d2h" not in out and b"33%" in out, repr(out))
+
+
+def run_with_stdin(stdin):
+    """Run the release binary with a given stdin; a hang is reported as a failed check, not a traceback."""
+    try:
+        return subprocess.run([RELEASE], stdin=stdin, capture_output=True, env=base_env(), timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def test_console():
+    """With stdin attached to a terminal the program prints help and returns at once."""
+    if IS_WIN:
+        # CONIN$ is this process's console, if it has one. A CI job has none; then skip visibly.
+        try:
+            conin = open("CONIN$", "rb")
+        except OSError:
+            conin = None
+            print("note: no console available, console detection not exercised on this run")
+        if conin is not None:
+            with conin:
+                p = run_with_stdin(conin)
+            check("stdin on a console prints help instead of waiting",
+                  p is not None and p.returncode == 0 and b"--segments" in p.stdout, "timed out" if p is None else repr(p.stdout[:80]))
+    else:
+        import pty
+        master, slave = pty.openpty()
+        try:
+            p = run_with_stdin(slave)
+        finally:
+            os.close(master)
+            os.close(slave)
+        check("stdin on a terminal prints help instead of waiting",
+              p is not None and p.returncode == 0 and b"--segments" in p.stdout, "timed out" if p is None else repr(p.stdout[:80]))
+    p = run_with_stdin(subprocess.DEVNULL)
+    check("stdin from the null device is read as empty input, not as a console",
+          p is not None and p.stdout == b"ggccstatus !json\n", "timed out" if p is None else repr(p.stdout[:80]))
 
 
 def write(path, text):
@@ -153,6 +310,9 @@ def branch_of(cwd, args=(), **env):
     code, out, err = run(RELEASE, payload(cwd=cwd, model={"display_name": "M"}), ["--segments=branch+model", *args], env=base_env(**env))
     check(f"git run in {os.path.basename(cwd)} exits cleanly", code == 0 and one_line(out), repr((code, out, err)))
     text = out.decode("utf-8").rstrip("\n")
+    # Exactly the model alone, or the model and a branch: anything else is not "no branch".
+    check(f"git run in {os.path.basename(cwd)} prints the model and at most a branch",
+          text == "M" or (text.startswith("M  ") and "  " not in text[3:]), repr(text))
     return text[3:] if text.startswith("M  ") else ""
 
 
@@ -305,9 +465,11 @@ def test_git():
 
 
 def main():
-    if not os.path.exists(RELEASE):
-        sys.exit(f"missing {RELEASE}: run tools/build.sh first")
-    for test in (test_fixtures, test_bad_input, test_arguments, test_shell_wrapper, test_git):
+    for exe in (RELEASE, HOOKS):
+        if not os.path.exists(exe):
+            sys.exit(f"missing {exe}: run tools/build.sh first")
+    for test in (test_fixtures, test_bad_input, test_arguments, test_flag_set, test_shell_wrapper, test_git,
+                 test_hooks_build, test_console):
         test()
     if failures:
         print(f"{len(failures)} of {count} checks FAILED")

@@ -217,12 +217,15 @@ jobs:
           grep -qE '(^| )main( |$)' line.txt || { echo "the branch was not read, so the trace does not cover the git reader"; exit 1; }
           # strace prefixes each line with a pid only when it follows more than one process.
           sed -nE 's/^([0-9]+ +)?([a-z_0-9]+)\(.*/\2/p' strace-full.txt | sort | uniq -c | tee syscalls.txt
-          allowed='execve prlimit64 read write statx openat close clock_gettime geteuid exit_group'
+          allowed='execve prlimit64 ioctl read write statx openat close clock_gettime geteuid exit_group'
           bad=""
           for name in $(awk '{print $2}' syscalls.txt); do
             case " $allowed " in *" $name "*) ;; *) bad="$bad $name" ;; esac
           done
           if [ -n "$bad" ]; then echo "system calls outside the allowlist:$bad"; exit 1; fi
+          # The one ioctl allowed is the console check on stdin, which fails here because stdin is a file.
+          other_ioctl="$(grep -E '^([0-9]+ +)?ioctl\(' strace-full.txt | grep -vE 'ioctl\(0, TCGETS, .*\) += -1 ENOTTY' || true)"
+          if [ -n "$other_ioctl" ]; then echo "unexpected ioctl: $other_ioctl"; exit 1; fi
           if [ "$(awk '$2 == "execve" {print $1}' syscalls.txt)" != "1" ]; then echo "expected exactly one execve"; exit 1; fi
           grep -qE '^([0-9]+ +)?write\(1, ' strace-full.txt || { echo "the trace shows no write to stdout"; exit 1; }
           mkdir -p product-out && cp strace-full.txt syscalls.txt product-out/
@@ -232,5 +235,7 @@ jobs:
           name: product-${{ matrix.target }}
           path: |
             zig-out/bin/ggccstatus-*
+            !zig-out/bin/ggccstatus-testhooks*
+            !zig-out/bin/*.pdb
             product-out/
           if-no-files-found: error
