@@ -156,3 +156,81 @@ jobs:
 
       - name: Golden files are up to date
         run: ${{ matrix.py }} -I tools/golden.py --check
+
+  product:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-linux
+            py: python3
+          - os: windows-2025
+            target: x86_64-windows
+            py: python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache the Zig archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain/archive
+          key: zig-archive-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/get-zig.sh') }}
+
+      - name: Install pinned Zig (hash-verified)
+        run: bash tools/get-zig.sh
+
+      - name: Build ggccstatus for every target
+        run: bash tools/build.sh x86_64-windows aarch64-windows x86_64-linux aarch64-linux
+
+      - name: End-to-end tests
+        env:
+          GGCC_E2E_SUDO: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: ${{ matrix.py }} -I tools/e2e.py --target ${{ matrix.target }}
+
+      - name: Import table (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          python -I tools/pe-imports.py zig-out/bin/ggccstatus-x86_64-windows.exe --allow kernel32.dll --require kernel32.dll
+          python -I tools/pe-imports.py zig-out/bin/ggccstatus-aarch64-windows.exe --allow kernel32.dll --require kernel32.dll
+
+      - name: Static linking and syscall profile (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          file zig-out/bin/ggccstatus-x86_64-linux
+          deps="$(ldd zig-out/bin/ggccstatus-x86_64-linux 2>&1 || true)"
+          case "$deps" in *'=>'*) echo "ggccstatus is dynamically linked: $deps"; exit 1 ;; esac
+          if ! command -v strace >/dev/null; then sudo apt-get update -q && sudo apt-get install -y -q strace; fi
+          # Rules 1 and 2 of PLAN.md section 4 (no network, no subprocess), enforced as an allowlist:
+          # a run inside a git repository may use these system calls and no others.
+          mkdir -p e2e-repo/.git && printf 'ref: refs/heads/main\n' > e2e-repo/.git/HEAD
+          sed "s#\"cwd\":\"[^\"]*\"#\"cwd\":\"$PWD/e2e-repo\"#" fixtures/01-plain-rl-ctx-prompted-cache.json > in-repo.json
+          NO_COLOR=1 COLUMNS=200 strace -f -o strace-full.txt ./zig-out/bin/ggccstatus-x86_64-linux < in-repo.json | tee line.txt
+          cat strace-full.txt
+          grep -qE '(^| )main( |$)' line.txt || { echo "the branch was not read, so the trace does not cover the git reader"; exit 1; }
+          # strace prefixes each line with a pid only when it follows more than one process.
+          sed -nE 's/^([0-9]+ +)?([a-z_0-9]+)\(.*/\2/p' strace-full.txt | sort | uniq -c | tee syscalls.txt
+          allowed='execve prlimit64 read write statx openat close clock_gettime geteuid exit_group'
+          bad=""
+          for name in $(awk '{print $2}' syscalls.txt); do
+            case " $allowed " in *" $name "*) ;; *) bad="$bad $name" ;; esac
+          done
+          if [ -n "$bad" ]; then echo "system calls outside the allowlist:$bad"; exit 1; fi
+          if [ "$(awk '$2 == "execve" {print $1}' syscalls.txt)" != "1" ]; then echo "expected exactly one execve"; exit 1; fi
+          grep -qE '^([0-9]+ +)?write\(1, ' strace-full.txt || { echo "the trace shows no write to stdout"; exit 1; }
+          mkdir -p product-out && cp strace-full.txt syscalls.txt product-out/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: product-${{ matrix.target }}
+          path: |
+            zig-out/bin/ggccstatus-*
+            product-out/
+          if-no-files-found: error

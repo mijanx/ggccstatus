@@ -4,12 +4,16 @@ const std = @import("std");
 const scan = @import("src/scan.zig");
 const render = @import("src/render.zig");
 const flags = @import("src/flags.zig");
+const git = @import("src/git.zig");
+const os = @import("src/os.zig");
 const cases = @import("tests/cases.zig");
 
 test {
     _ = scan;
     _ = render;
     _ = flags;
+    _ = git;
+    _ = os;
     _ = cases;
 }
 
