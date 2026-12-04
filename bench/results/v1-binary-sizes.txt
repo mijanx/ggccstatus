@@ -1,0 +1,6 @@
+ggccstatus release builds, Zig 0.17.1, ReleaseSafe, stripped, single-threaded, built on 2026-12-04.
+Bytes   KiB    File
+121344  118.5  ggccstatus-x86_64-windows.exe
+59392   58.0   ggccstatus-aarch64-windows.exe
+60640   59.2   ggccstatus-x86_64-linux
+58600   57.2   ggccstatus-aarch64-linux

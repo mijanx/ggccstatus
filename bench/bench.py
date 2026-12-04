@@ -178,6 +178,8 @@ def summarize(xs):
 
 
 def main():
+    # Candidate output can contain characters the console code page lacks.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--fixture", required=True)
     ap.add_argument("--runs", type=int, default=1000)

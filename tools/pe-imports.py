@@ -1,17 +1,20 @@
 """List the DLLs and functions a PE executable imports, and optionally gate on them.
 
-Usage: python -I tools/pe-imports.py <exe> [--allow dll,dll] [--require dll,dll]
+Usage: python -I tools/pe-imports.py <exe> [--allow dll,dll] [--require dll,dll] [--no-process]
 
 With --allow, exits 1 if any imported DLL is not in the list. With --require, exits 1 if a listed
 DLL is not imported (so an unparseable or import-less file cannot pass silently). It always exits 1
 if the file has delay-load imports, imports anything by ordinal, or imports a function that loads
 code at run time (LoadLibrary*, LoadPackagedLibrary, GetProcAddress, LdrLoadDll,
-LdrGetProcedureAddress), because those bypass the list.
+LdrGetProcedureAddress), because those bypass the list. With --no-process it also exits 1 if the
+file imports a function that starts another program (CreateProcess*, WinExec, LoadModule,
+ShellExecute*).
 """
 import struct
 import sys
 
 DYNAMIC_LOADERS = ("loadlibrary", "loadpackagedlibrary", "getprocaddress", "ldrloaddll", "ldrgetprocedureaddress")
+PROCESS_STARTERS = ("createprocess", "winexec", "loadmodule", "shellexecute", "ntcreateuserprocess", "rtlcreateuserprocess")
 
 
 def parse(path):
@@ -93,6 +96,8 @@ def main():
                 problems.append(f"import by ordinal {dll}!{f}")
             elif f.lower().startswith(DYNAMIC_LOADERS):
                 problems.append(f"run-time loader import {dll}!{f}")
+            elif "--no-process" in sys.argv and f.lower().startswith(PROCESS_STARTERS):
+                problems.append(f"process-starting import {dll}!{f}")
     allow = option("--allow")
     if allow is not None:
         for dll in sorted(set(imports) - allow):
