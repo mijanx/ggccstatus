@@ -7,7 +7,7 @@ const render = @import("render.zig");
 const flags = @import("flags.zig");
 const git = @import("git.zig");
 
-pub const version = "0.1.0";
+pub const version = "1.0.0";
 
 pub const panic = @import("panic.zig");
 

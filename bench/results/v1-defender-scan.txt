@@ -1,0 +1,8 @@
+Command: MpCmdRun.exe -Scan -ScanType 3 -File zig-out/bin/ggccstatus-x86_64-windows.exe -DisableRemediation
+Date: 2026-12-04
+Build: version 1.0.0, x86_64-windows, built locally with tools/build.sh
+SHA-256 of the scanned file: f57e91ef1c045eaf3d3b21fc16e7ac6d8b590fe4ebcffee9a9000b5bd7fb4924
+
+Scan starting...
+Scan finished.
+Scanning zig-out\bin\ggccstatus-x86_64-windows.exe found no threats.

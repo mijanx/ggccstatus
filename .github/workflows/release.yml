@@ -1,0 +1,136 @@
+name: release
+
+# Pushing a tag vX.Y.Z builds the four binaries from that commit, tests them, and publishes them
+# with their SHA-256 checksums. The tag must match the version compiled into the program.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The tag points at a commit that is on main
+        run: |
+          # fetch-depth: 0 above brought every branch, so origin/main should be present.
+          git rev-parse --verify -q refs/remotes/origin/main >/dev/null || { echo "origin/main was not fetched"; exit 1; }
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; releases are cut from merged commits only"; exit 1
+          fi
+
+      - name: Install pinned Zig (hash-verified)
+        run: bash tools/get-zig.sh
+
+      - name: Tests
+        run: |
+          bash tools/test.sh
+          python3 -I tools/golden.py --check
+
+      - name: Build every target
+        run: bash tools/build.sh x86_64-windows aarch64-windows x86_64-linux aarch64-linux
+
+      - name: End-to-end tests (host binary)
+        env:
+          GGCC_E2E_SUDO: "1"
+        run: python3 -I tools/e2e.py --target x86_64-linux
+
+      - name: The tag matches the compiled-in version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          built="$(./zig-out/bin/ggccstatus-x86_64-linux --version)"
+          echo "tag $tag, binary says: $built"
+          if [ "$built" != "ggccstatus ${tag#v}" ]; then echo "version mismatch"; exit 1; fi
+
+      - name: Import table of the Windows binaries
+        run: |
+          python3 -I tools/pe-imports.py zig-out/bin/ggccstatus-x86_64-windows.exe --allow kernel32.dll --require kernel32.dll --no-process
+          python3 -I tools/pe-imports.py zig-out/bin/ggccstatus-aarch64-windows.exe --allow kernel32.dll --require kernel32.dll --no-process
+
+      - name: Static linking and system-call allowlist (Linux binary)
+        run: bash tools/linux-gates.sh zig-out/bin/ggccstatus-x86_64-linux gates-out
+
+      - name: Size budget for every target
+        run: |
+          for f in zig-out/bin/ggccstatus-x86_64-windows.exe zig-out/bin/ggccstatus-aarch64-windows.exe \
+                   zig-out/bin/ggccstatus-x86_64-linux zig-out/bin/ggccstatus-aarch64-linux; do
+            size="$(wc -c < "$f")"
+            echo "$f: $size bytes"
+            if [ "$size" -gt 204800 ]; then echo "$f is over the 200 KiB budget"; exit 1; fi
+          done
+
+      - name: Collect the release files and checksums
+        run: |
+          mkdir dist
+          cp zig-out/bin/ggccstatus-x86_64-windows.exe zig-out/bin/ggccstatus-aarch64-windows.exe \
+             zig-out/bin/ggccstatus-x86_64-linux zig-out/bin/ggccstatus-aarch64-linux dist/
+          (cd dist && sha256sum ggccstatus-* > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS)
+          if ls dist | grep -q testhooks; then echo "the test-hooks binary must not be released"; exit 1; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # The Windows binaries were cross-compiled on Linux; run the released x86_64 one on Windows
+  # before anything is published.
+  windows-check:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Checksums, version, import table and every fixture
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          exe=dist/ggccstatus-x86_64-windows.exe
+          built="$("$exe" --version)"
+          if [ "$built" != "ggccstatus ${GITHUB_REF_NAME#v}" ]; then echo "version mismatch: $built"; exit 1; fi
+          python -I tools/pe-imports.py "$exe" --allow kernel32.dll --require kernel32.dll --no-process
+          for f in fixtures/*.json; do
+            out="$(NO_COLOR=1 COLUMNS=200 "$exe" < "$f")"
+            echo "$f -> $out"
+            case "$out" in *"Fable 5.2"*) ;; *) echo "unexpected output"; exit 1 ;; esac
+          done
+          out="$(NO_COLOR=1 COLUMNS=200 "$exe" < /dev/null)"
+          if [ "$out" != "ggccstatus !json" ]; then echo "unexpected fallback: $out"; exit 1; fi
+
+  publish:
+    needs: [build, windows-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "ggccstatus ${GITHUB_REF_NAME#v}" \
+            --notes "Binaries for Windows and Linux (x86_64 and aarch64) with SHA-256 checksums. The x86_64 binaries were tested by this workflow; the aarch64 ones were built and checked but not run. Not code-signed. See README.md for installation and PLAN.md sections 2.7 and 2.8 for the measurements."
