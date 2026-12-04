@@ -127,6 +127,15 @@ pub const cases = [_]Case{
     .{ .name = "state-bad-flag", .input = f01, .opt = .{ .bad_flag = true }, .env = win_git },
     .{ .name = "state-bad-flag-and-malformed", .input = "", .opt = .{ .bad_flag = true }, .env = withBranch(lin, "") },
 
+    // The line shown when the branch comes from a linked worktree's .git file. tools/e2e.py compares
+    // the real program's output, after it has read such a file from disk, against this golden.
+    .{
+        .name = "state-linked-worktree-branch-read",
+        .input = "{\"cwd\":\"/w/tree\",\"model\":{\"display_name\":\"M\"}}",
+        .opt = .{ .segments = (1 << @intFromEnum(render.Seg.model)) | (1 << @intFromEnum(render.Seg.branch)) },
+        .env = withBranch(lin, "topic"),
+    },
+
     // --- pace and thresholds ---
     .{ .name = "calm-linux-color16", .input = calm, .env = coloured(lin) },
     .{ .name = "thresholds-below", .input = thresholds(49, 79, 6480, 241920), .env = coloured(lin) },
@@ -164,6 +173,11 @@ pub const cases = [_]Case{
     .{
         .name = "lines-absent",
         .input = "{\"model\":{\"display_name\":\"Opus\"},\"cost\":{\"total_duration_ms\":120000},\"context_window\":{\"used_percentage\":5}}",
+        .env = lin,
+    },
+    .{
+        .name = "long-cwd",
+        .input = "{\"cwd\":\"/home/user/a-rather-long-directory-name/deeply-nested-directory/final-component\",\"model\":{\"display_name\":\"Opus\"},\"context_window\":{\"used_percentage\":5}}",
         .env = lin,
     },
     .{
@@ -250,6 +264,12 @@ test "golden output for every case" {
         };
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "golden: the internal panic line" {
+    // Not a rendered case: the panic handler prints this constant. tools/e2e.py compares the output
+    // of a real failed safety check against the same file.
+    try std.testing.expectEqualStrings(@embedFile("golden/state-internal-panic.txt"), render.fallback_panic);
 }
 
 test "case names are unique" {

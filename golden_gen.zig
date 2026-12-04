@@ -13,4 +13,6 @@ pub fn main() void {
         const out = cases.run(case, &storage);
         std.debug.print("### {s} {d}\n{s}", .{ case.name, out.len, out });
     }
+    // The one display state that is a constant, not a rendering (PLAN.md 6.4, "Internal panic").
+    std.debug.print("### state-internal-panic {d}\n{s}", .{ render.fallback_panic.len, render.fallback_panic });
 }

@@ -231,6 +231,7 @@ def test_hooks_build():
     code, out, err = run(HOOKS, data, env=base_env(GGCC_TEST_PANIC="1"))
     check("a failed safety check prints the panic line and exits 0",
           code == 0 and out == b"ggccstatus !panic\n" and err == b"", repr((code, out, err)))
+    check("golden match end to end: state-internal-panic", out == golden("state-internal-panic"), repr((out, golden("state-internal-panic"))))
     code, out, _ = run(RELEASE, data, env=base_env(GGCC_TEST_PANIC="1", GGCC_TEST_NOW="1"))
     check("the release build ignores the test hooks", code == 0 and b"!panic" not in out and b"Fable 5.2" in out, repr(out))
     release_bytes = open(RELEASE, "rb").read()
@@ -350,6 +351,9 @@ def test_git():
         write(os.path.join(wt, ".git"), f"gitdir: {gitdir}\n")
         os.makedirs(os.path.join(wt, "sub"))
         check("linked worktree (.git file, absolute gitdir)", branch_of(os.path.join(wt, "sub"), **ceil) == "topic")
+        code, out, _ = run(RELEASE, payload(cwd=wt, model={"display_name": "M"}), ["--segments=branch+model"], env=base_env(**ceil))
+        check("golden match end to end: state-linked-worktree-branch-read",
+              out == golden("state-linked-worktree-branch-read"), repr((out, golden("state-linked-worktree-branch-read"))))
 
         sub = os.path.join(main_repo, "sub")
         write(os.path.join(main_repo, ".git", "modules", "sub", "HEAD"), "ref: refs/heads/submodule-branch\n")
