@@ -27,10 +27,13 @@ for name in spike empty; do
   echo "zig-out/spike/$name-$target$ext"
 done
 
-# Linux only: the helper bench/bench.py uses to read a candidate's own CPU time and peak memory.
+# Linux only: the helper bench/bench.py uses to read a candidate's own CPU time and peak memory,
+# and the program CI uses to check that helper's peak-memory figure against a known page count.
 case "$target" in *linux)
-  "$zig" build-exe spike/rusage.zig -O ReleaseSafe -fstrip -fsingle-threaded -target "$target" \
-    --cache-dir .zig-cache --global-cache-dir .zig-cache/global \
-    -femit-bin="zig-out/spike/rusage-$target"
-  echo "zig-out/spike/rusage-$target" ;;
+  for name in rusage pages; do
+    "$zig" build-exe "spike/$name.zig" -O ReleaseSafe -fstrip -fsingle-threaded -target "$target" \
+      --cache-dir .zig-cache --global-cache-dir .zig-cache/global \
+      -femit-bin="zig-out/spike/$name-$target"
+    echo "zig-out/spike/$name-$target"
+  done ;;
 esac

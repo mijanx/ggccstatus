@@ -2,6 +2,10 @@
 
   python -I tools/e2e.py [--target x86_64-windows]
 
+A Linux target other than the host's runs under an emulator named by GGCC_E2E_RUNNER, for example
+  GGCC_E2E_RUNNER=qemu-aarch64-static python3 -I tools/e2e.py --target aarch64-linux
+which needs that target's test-hooks binary (tools/build.sh aarch64-linux builds it).
+
 Runs the release binary and the test-hooks binary as real processes: stdin handling, the flag
 set, environment, the git branch reader on real directory trees, the panic path, the shell
 wrappers Claude Code can use, and byte-exact golden output with a fixed clock.
@@ -9,10 +13,13 @@ wrappers Claude Code can use, and byte-exact golden output with a fixed clock.
 import json
 import os
 import platform
+import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IS_WIN = os.name == "nt"
@@ -26,7 +33,21 @@ def host_target():
 TARGET = sys.argv[sys.argv.index("--target") + 1] if "--target" in sys.argv else host_target()
 EXT = ".exe" if TARGET.endswith("windows") else ""
 RELEASE = os.path.join(ROOT, "zig-out", "bin", f"ggccstatus-{TARGET}{EXT}")
-HOOKS = os.path.join(ROOT, "zig-out", "bin", f"ggccstatus-testhooks{EXT}")
+HOOKS = os.path.join(ROOT, "zig-out", "bin", f"ggccstatus-testhooks{EXT}" if TARGET == host_target() else f"ggccstatus-testhooks-{TARGET}{EXT}")
+# The emulator a foreign target runs under (a command and its arguments), or nothing.
+RUNNER = os.environ.get("GGCC_E2E_RUNNER", "").split() if TARGET != host_target() else []
+if TARGET != host_target() and (IS_WIN or not RUNNER):
+    sys.exit(f"{TARGET} is not this host's target; on Linux set GGCC_E2E_RUNNER (for example qemu-aarch64-static)")
+
+
+def argv(exe, *args):
+    """The command line that runs one of our binaries, under the emulator if there is one."""
+    return [*RUNNER, exe, *args]
+
+
+def shell_word(exe):
+    """The same, as text for a shell command line."""
+    return " ".join(shlex.quote(a) for a in argv(exe))
 T0 = "1796341000"  # the clock used by tests/cases.zig
 
 failures = []
@@ -48,7 +69,7 @@ def base_env(**extra):
 
 
 def run(exe, stdin=b"", args=(), env=None, cwd=None):
-    p = subprocess.run([exe, *args], input=stdin, capture_output=True, env=env or base_env(), cwd=cwd, timeout=30)
+    p = subprocess.run(argv(exe, *args), input=stdin, capture_output=True, env=env or base_env(), cwd=cwd, timeout=30)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -147,10 +168,19 @@ def test_shell_wrapper():
     exe = HOOKS.replace("\\", "/")
     direct = run(HOOKS, data, ["--lines=2", "--segments=ctx+5h+7d+model", "--bar=12"], env=base_env(GGCC_TEST_NOW=T0))
     check("the direct run for the wrapper comparison is sane", direct[0] == 0 and direct[1].count(b"\n") == 2 and b"3h53m" in direct[1], repr(direct[1]))
-    p = subprocess.run([shell, "-c", f"{exe} --lines=2 --segments=ctx+5h+7d+model --bar=12"], input=data,
-                       capture_output=True, env=base_env(GGCC_TEST_NOW=T0), timeout=30)
+    # Quoted, so that a checkout whose path has a space in it does not break the test.
+    command = f"{exe if IS_WIN else shell_word(exe)} --lines=2 --segments=ctx+5h+7d+model --bar=12"
+    p = subprocess.run([shell, "-c", command], input=data, capture_output=True, env=base_env(GGCC_TEST_NOW=T0), timeout=30)
     check("shell wrapper gives the same output as a direct run", p.returncode == 0 and p.stdout == direct[1] and b"!flag" not in p.stdout,
           repr((p.stdout, direct[1])))
+    if not IS_WIN:
+        # Which shell Claude Code uses on Linux has not been captured (PLAN.md 9): /bin/sh is dash
+        # on Debian and Ubuntu and bash elsewhere, and a user's own shell may be either.
+        bash = shutil.which("bash")
+        check("bash is available for the second wrapper test", bash is not None)
+        if bash:
+            p = subprocess.run([bash, "-c", command], input=data, capture_output=True, env=base_env(GGCC_TEST_NOW=T0), timeout=30)
+            check("bash -c gives the same output as a direct run", p.returncode == 0 and p.stdout == direct[1], repr(p.stdout))
     if IS_WIN:
         ps = shutil.which("powershell")
         check("PowerShell is available for the pass-through test", ps is not None)
@@ -264,10 +294,152 @@ def test_hooks_build():
     check("the fixed clock drives the countdown: past the reset there is none", b"6d2h" not in out and b"33%" in out, repr(out))
 
 
+# The inputs of tests/cases.zig that the Linux golden cases render (Zig joins multi-line string
+# literals with a newline). If a copy here drifted from the original, the byte comparison fails.
+BUSY = "\n".join((
+    '{"cwd":"/home/user/src/app","version":"2.1.336","model":{"id":"claude-fable-5-2","display_name":"Fable 5.2"},',
+    '"effort":{"level":"high"},"cost":{"total_lines_added":1204,"total_lines_removed":377,"total_duration_ms":7260000},',
+    '"context_window":{"used_percentage":83},',
+    '"rate_limits":{"five_hour":{"used_percentage":91,"resets_at":1796350000},"seven_day":{"used_percentage":64,"resets_at":1796700000}}}',
+)).encode()
+CALM = "\n".join((
+    '{"cwd":"/home/user/src/app","version":"2.1.336","model":{"display_name":"Fable 5.2"},',
+    '"context_window":{"used_percentage":31},',
+    '"rate_limits":{"five_hour":{"used_percentage":26,"resets_at":1796355400},"seven_day":{"used_percentage":12,"resets_at":1796868000}}}',
+)).encode()
+
+
+def thresholds(ctx, week, five_in, week_in):
+    t0 = int(T0)
+    return (f'{{"context_window":{{"used_percentage":{ctx}}},"rate_limits":{{"five_hour":{{"used_percentage":{ctx + 19},'
+            f'"resets_at":{t0 + five_in}}},"seven_day":{{"used_percentage":{week},"resets_at":{t0 + week_in}}}}}}}').encode()
+
+
+def test_linux_golden():
+    """Byte-exact golden output of the Linux cases through the whole program: the Linux
+    environment of tests/cases.zig (HOME=/home/user, 200 columns, branch main) is reproduced from
+    outside the process, with the branch read from a real git directory named by GIT_DIR."""
+    if IS_WIN:
+        return
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="ggcc-golden-"))
+    try:
+        def git_dir(branch):
+            d = os.path.join(tmp, f"repo-{len(os.listdir(tmp))}", ".git")
+            write(os.path.join(d, "HEAD"), f"ref: refs/heads/{branch}\n")
+            return d
+        main = git_dir("main")
+        long_branch = git_dir("team/release-42/1234_ExampleLongBranchName-with-an-even-longer-tail")
+        long_branch_110 = git_dir("team/release-42/1234_ExampleLongBranchName")
+        colour = {"NO_COLOR": None}
+        cases = [
+            ("busy-linux", BUSY, [], {}),
+            ("busy-linux-color16", BUSY, [], colour),
+            ("busy-linux-color256", BUSY, ["--color=256"], colour),
+            ("busy-linux-truecolor", BUSY, ["--color=true"], colour),
+            ("busy-linux-color-flag-none", BUSY, ["--color=none"], colour),
+            ("calm-linux-color16", CALM, [], colour),
+            ("thresholds-below", thresholds(49, 79, 6480, 241920), [], colour),
+            ("thresholds-at", thresholds(50, 80, 6480, 241920), [], colour),
+            ("reset-just-beyond-window", thresholds(10, 10, 18030, 604860), [], {}),
+            ("reset-too-far-beyond-window", thresholds(10, 10, 18061, 604861), [], {}),
+            ("width-76-padding-2", BUSY, ["--padding=2"], {"COLUMNS": "76"}),
+            ("two-lines", BUSY, ["--lines=2"], {}),
+            ("two-lines-width-60", BUSY, ["--lines=2"], {"COLUMNS": "60"}),
+            ("ascii", BUSY, ["--ascii"], {}),
+            ("bar-16", BUSY, ["--bar=16"], {}),
+            ("bar-0", BUSY, ["--bar=0"], {}),
+            ("segments-usage-only", BUSY, ["--segments=ctx+5h+7d"], {}),
+            ("long-branch", BUSY, [], {"GIT_DIR": long_branch}),
+            ("long-branch-width-110", BUSY, [], {"GIT_DIR": long_branch_110, "COLUMNS": "110"}),
+        ]
+        for cols in (120, 100, 80, 76, 70, 60, 50, 42, 41, 40, 30, 27, 26, 24, 15, 14):
+            cases.append((f"width-{cols}", BUSY, [], {"COLUMNS": str(cols)}))
+        cases.append(("width-unset", BUSY, [], {"COLUMNS": None}))
+        for name, stdin, args, extra in cases:
+            env = {"GGCC_TEST_NOW": T0, "HOME": "/home/user", "GIT_DIR": main, "GIT_CEILING_DIRECTORIES": None,
+                   "CLAUDE_CONFIG_DIR": None}
+            env.update(extra)
+            code, out, err = run(HOOKS, stdin, args, env=base_env(**env))
+            check(f"golden match end to end (Linux): {name}", code == 0 and err == b"" and out == golden(name),
+                  repr((out, golden(name))))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_stdin_delivery():
+    """PLAN.md rule 5: stdin is read to the end, however it arrives. Claude Code's pipe may hand
+    the document over in pieces, and on Linux a Node parent may give the child a socket instead of
+    a pipe; the line must be the same as when the whole document is written at once."""
+    data = fixture("01-plain-rl-ctx-prompted-cache.json")
+    want = run(HOOKS, data, env=base_env(GGCC_TEST_NOW=T0))[1]
+    check("the single-write reference run is sane", want.count(b"\n") == 1 and b"Fable 5.2" in want, repr(want))
+    pieces = [data[:5], data[5:700], data[700:]]
+
+    def feed(write_end, close):
+        try:
+            time.sleep(0.03)  # the program starts reading before anything has been written
+            for piece in pieces:
+                write_end(piece)
+                time.sleep(0.03)
+            close()
+        except BrokenPipeError:
+            pass  # the program stopped reading early; the output comparison reports it
+
+    p = subprocess.Popen(argv(HOOKS), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base_env(GGCC_TEST_NOW=T0))
+    # communicate() closes stdin itself; closing it first makes Python 3.12 fail on its flush.
+    feed(lambda b: (p.stdin.write(b), p.stdin.flush()), lambda: None)
+    out, err = p.communicate(timeout=30)
+    check("stdin written in three pieces with pauses gives the same line", p.returncode == 0 and out == want and err == b"", repr(out))
+    if not IS_WIN:
+        parent, child = socket.socketpair()
+        p = subprocess.Popen(argv(HOOKS), stdin=child, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base_env(GGCC_TEST_NOW=T0))
+        child.close()
+        feed(parent.sendall, lambda: parent.shutdown(socket.SHUT_WR))
+        out, err = p.communicate(timeout=30)
+        parent.close()
+        check("stdin from a socket, in pieces, gives the same line", p.returncode == 0 and out == want and err == b"", repr(out))
+        # A non-blocking stdin (the flag belongs to the open file, so a parent can pass one on):
+        # a read before the data arrives fails with EAGAIN, which is not the end of input.
+        parent, child = socket.socketpair()
+        child.setblocking(False)
+        p = subprocess.Popen(argv(HOOKS), stdin=child, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base_env(GGCC_TEST_NOW=T0))
+        child.close()
+        # Write only once the program is waiting in ppoll (system call 271 on x86_64, 73 on
+        # aarch64; under an emulator it is the emulator's own wait), so that the EAGAIN path is
+        # taken on every run rather than when the timing happens to allow it.
+        ppoll_nr = {"x86_64": "271", "aarch64": "73"}.get(host_target().split("-")[0])
+        waited, readable = False, True
+        deadline = time.monotonic() + 20
+        while ppoll_nr and time.monotonic() < deadline and p.poll() is None:
+            try:
+                waited = open(f"/proc/{p.pid}/syscall").read().split(" ", 1)[0] == ppoll_nr
+            except OSError:
+                readable = False  # ptrace_scope 2 or 3, or hidepid: the kernel will not say
+                break
+            if waited:
+                break
+            time.sleep(0.005)
+        if readable:
+            check("the program was seen waiting for input before any was written", waited)
+        else:
+            print("note: /proc/<pid>/syscall cannot be read here, so the test could not confirm that the program "
+                  "was waiting before the input arrived (tools/linux-gates.py checks the same path with strace)")
+            time.sleep(0.2)
+        feed(parent.sendall, lambda: parent.shutdown(socket.SHUT_WR))
+        out, err = p.communicate(timeout=30)
+        parent.close()
+        check("a non-blocking stdin is waited on, not taken as empty", p.returncode == 0 and out == want and err == b"", repr(out))
+        # A closed stdin is end of input, not a hang or a crash. Not under an emulator: it opens
+        # files of its own as it starts, and one of them can land on the free descriptor 0.
+        if not RUNNER:
+            p = subprocess.run(["/bin/sh", "-c", f"exec {shell_word(RELEASE)} <&-"], capture_output=True, env=base_env(), timeout=30)
+            check("a closed stdin gives the fallback line", p.returncode == 0 and p.stdout == b"ggccstatus !json\n", repr(p.stdout))
+
+
 def run_with_stdin(stdin):
     """Run the release binary with a given stdin; a hang is reported as a failed check, not a traceback."""
     try:
-        return subprocess.run([RELEASE], stdin=stdin, capture_output=True, env=base_env(), timeout=30)
+        return subprocess.run(argv(RELEASE), stdin=stdin, capture_output=True, env=base_env(), timeout=30)
     except subprocess.TimeoutExpired:
         return None
 
@@ -409,6 +581,8 @@ def test_git():
         check("control: this payload is coloured by default", code == 0 and b"\x1b[" in out, repr(out[:60]))
         code, out, _ = run(RELEASE, colour_payload, env=base_env(NO_COLOR="x" * 100, **ceil))
         check("a long NO_COLOR value still switches colour off", code == 0 and b"\x1b" not in out, repr(out[:60]))
+        code, out, _ = run(RELEASE, colour_payload, env=base_env(NO_COLOR="", **ceil))
+        check("an empty NO_COLOR does not switch colour off (no-color.org)", code == 0 and b"\x1b[" in out, repr(out[:60]))
 
         if IS_WIN:
             junction = os.path.join(tmp, "junction")
@@ -439,6 +613,19 @@ def test_git():
                     ours = os.path.join(tmp, "ours-pointing-at-theirs")
                     write(os.path.join(ours, ".git"), f"gitdir: {foreign}/.git\n")
                     check("our .git file pointing at their git directory shows no branch", branch_of(ours, **ceil) == "")
+                    # Our own .git directory with a HEAD that root wrote (as after "sudo git switch"):
+                    # the file's owner is checked too, not only the directory's.
+                    mixed = os.path.join(tmp, "our-dir-their-head")
+                    os.makedirs(os.path.join(mixed, ".git"))
+                    made = subprocess.run(["sudo", "-n", "sh", "-c", f"printf 'ref: refs/heads/theirs\\n' > '{mixed}/.git/HEAD' "
+                                           f"&& chmod a+r '{mixed}/.git/HEAD'"], capture_output=True)
+                    check("root-owned HEAD in our directory could be created", made.returncode == 0, repr(made.stderr))
+                    if made.returncode == 0:
+                        check("a HEAD owned by another user, in our own .git directory, shows no branch", branch_of(mixed, **ceil) == "")
+            else:
+                why = "this runs as root, so no file is another user's" if os.geteuid() == 0 else "GGCC_E2E_SUDO is not 1"
+                print(f"note: {why}; the repository-owned-by-another-user checks did not run here "
+                      "(the unit tests in src/os.zig cover the rule; CI runs these too)")
 
         bad_gitfile = os.path.join(tmp, "badfile")
         write(os.path.join(bad_gitfile, ".git"), "gitdir: //attacker.invalid/share/repo\n" if IS_WIN else "gitdir: /nonexistent/repo\n")
@@ -473,12 +660,12 @@ def main():
         if not os.path.exists(exe):
             sys.exit(f"missing {exe}: run tools/build.sh first")
     for test in (test_fixtures, test_bad_input, test_arguments, test_flag_set, test_shell_wrapper, test_git,
-                 test_hooks_build, test_console):
+                 test_hooks_build, test_linux_golden, test_stdin_delivery, test_console):
         test()
     if failures:
         print(f"{len(failures)} of {count} checks FAILED")
         sys.exit(1)
-    print(f"all {count} end-to-end checks passed ({TARGET})")
+    print(f"all {count} end-to-end checks passed ({TARGET}{', under ' + ' '.join(RUNNER) if RUNNER else ''})")
 
 
 if __name__ == "__main__":

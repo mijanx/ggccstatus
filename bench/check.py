@@ -2,6 +2,7 @@
 
   python -I bench/check.py result.json --candidate ggccstatus [--baseline empty] [--beats previous]
                            [--max-delta-ms 2] [--max-direct-delta-ms N] [--max-size-kb 200] [--min-runs 1000]
+                           [--max-peak-delta-kb N]
 
 Checks, for `--candidate` against `--baseline` (the do-nothing executable):
   - wrapped median within --max-delta-ms of the baseline's
@@ -11,6 +12,9 @@ Checks, for `--candidate` against `--baseline` (the do-nothing executable):
     CPU is not counted by either measure; process creation is ruled out by the import gate on
     Windows and the system-call allowlist on Linux instead.
   - binary size at most --max-size-kb (KiB)
+  - with --max-peak-delta-kb, peak memory no more than that many KB above the baseline's. Meant for
+    Linux results taken with the rusage launcher's --hwm mode, which are exact to the page; the
+    check fails if either peak is missing or zero, since zero means it was not measured
   - the result comes from at least --min-runs runs per candidate
 With `--beats NAME` it also requires the candidate to be strictly better than NAME on wrapped
 median, direct median, CPU (cycles where present, else CPU time) and peak memory.
@@ -36,6 +40,7 @@ def main():
     ap.add_argument("--max-direct-delta-ms", type=float)
     ap.add_argument("--max-size-kb", type=float, default=200.0)
     ap.add_argument("--min-runs", type=int, default=1000)
+    ap.add_argument("--max-peak-delta-kb", type=float)
     args = ap.parse_args()
     if args.candidate == args.baseline:
         sys.exit("the candidate and the baseline are the same entry")
@@ -80,6 +85,14 @@ def main():
               f"{med(c, 'cpu_us') / 1000:.2f} ms vs {med(b, 'cpu_us') / 1000:.2f} ms (limit {limit / 1000:.2f} ms)")
     else:
         check("CPU was measured", False, "neither cycles nor CPU time present for candidate and baseline")
+
+    if args.max_peak_delta_kb is not None:
+        mine, base = med(c, "peak_kb"), med(b, "peak_kb")
+        if not mine or not base:
+            check("peak memory was measured", False, f"{args.candidate} {mine!r} KB, {args.baseline} {base!r} KB")
+        else:
+            check(f"peak memory within {args.max_peak_delta_kb:g} KB of {args.baseline}", mine - base <= args.max_peak_delta_kb,
+                  f"{mine:.0f} KB vs {base:.0f} KB (delta {mine - base:+.0f} KB)")
 
     size_kb = c["size_bytes"] / 1024.0
     check(f"binary at most {args.max_size_kb:g} KiB", size_kb <= args.max_size_kb, f"{size_kb:.0f} KiB")

@@ -1,0 +1,10 @@
+      1 close
+      1 execve
+      1 exit_group
+      1 geteuid
+      1 ioctl
+      1 openat
+      2 prlimit64
+      3 read
+      3 statx
+      1 write

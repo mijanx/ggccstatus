@@ -3,3 +3,9 @@ fixtures/raw/
 zig-out/
 .zig-cache/
 bench/results/raw/
+# Written by CI steps if run locally.
+e2e-repo/
+product-out/
+gates-out/
+bench-out/
+__pycache__/

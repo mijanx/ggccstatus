@@ -2,6 +2,14 @@ name: release
 
 # Pushing a tag vX.Y.Z builds the four binaries from that commit, tests them, and publishes them
 # with their SHA-256 checksums. The tag must match the version compiled into the program.
+#
+# The files travel between jobs in a draft release, not as workflow artifacts, so the account's
+# artifact storage quota cannot block a release. A draft is visible only to people with write
+# access to the repository. The build job passes on the draft's numeric id and the sha256 of
+# SHA256SUMS; every later step addresses the release by that id, never by tag, and
+# tools/release-fetch.sh refuses it if its tag, its state, the commit the tag names, its set of
+# files, SHA256SUMS or any file differs. Publishing turns that same draft into the release and
+# checks it again (up to three tries); if it still fails, it is turned back into a draft.
 on:
   push:
     tags: ["v*"]
@@ -9,10 +17,30 @@ on:
 permissions:
   contents: read
 
+# Two runs for the same tag (a tag deleted and pushed again) would share one draft.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # To create the draft release. The whole job holds a write token: checkout receives it as its
+    # default input (persist-credentials: false keeps it out of .git/config), and only the two
+    # release steps put it in their environment. A step with sudo could still read it from the
+    # runner. What runs here is pinned actions, this repository's own scripts and the Zig it
+    # verifies, and Ubuntu archive packages (qemu-user-static, strace) installed as root: those
+    # packages are trusted with the token too.
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      sums: ${{ steps.draft.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,6 +55,21 @@ jobs:
             echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; releases are cut from merged commits only"; exit 1
           fi
 
+      # Before twenty minutes of tests: a tag that was already released is refused at once.
+      - name: The tag is a version that has not been published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$GITHUB_REF_NAME is not vX.Y.Z"; exit 1; }
+          # Lines of "id draft author"; the same filter as in the staging step below.
+          found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | (.id | tostring) + \" \" + (.draft | tostring) + \" \" + .author.login")"
+          echo "releases of this tag: ${found:-none}"
+          if awk '$2 == "false" { hit = 1 } END { exit !hit }' <<< "$found"; then echo "$GITHUB_REF_NAME is already published"; exit 1; fi
+          if awk 'NF && !($2 == "true" && $3 == "github-actions[bot]") { hit = 1 } END { exit !hit }' <<< "$found"; then
+            echo "a draft of $GITHUB_REF_NAME made by someone else exists; this workflow does not delete it"; exit 1
+          fi
+
       - name: Install pinned Zig (hash-verified)
         run: bash tools/get-zig.sh
 
@@ -34,6 +77,8 @@ jobs:
         run: |
           bash tools/test.sh
           python3 -I tools/golden.py --check
+          python3 -I tools/test-source-gate.py
+          bash tools/test-release-fetch.sh
 
       - name: Build every target
         run: bash tools/build.sh x86_64-windows aarch64-windows x86_64-linux aarch64-linux
@@ -42,6 +87,15 @@ jobs:
         env:
           GGCC_E2E_SUDO: "1"
         run: python3 -I tools/e2e.py --target x86_64-linux
+
+      - name: End-to-end tests of the aarch64 Linux binary (qemu)
+        env:
+          GGCC_E2E_SUDO: "1"
+          GGCC_E2E_RUNNER: qemu-aarch64-static
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-user-static
+          file zig-out/bin/ggccstatus-aarch64-linux | tee /dev/stderr | grep -q 'ARM aarch64.*statically linked'
+          python3 -I tools/e2e.py --target aarch64-linux
 
       - name: The tag matches the compiled-in version
         run: |
@@ -73,13 +127,45 @@ jobs:
           cp zig-out/bin/ggccstatus-x86_64-windows.exe zig-out/bin/ggccstatus-aarch64-windows.exe \
              zig-out/bin/ggccstatus-x86_64-linux zig-out/bin/ggccstatus-aarch64-linux dist/
           (cd dist && sha256sum ggccstatus-* > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS)
-          if ls dist | grep -q testhooks; then echo "the test-hooks binary must not be released"; exit 1; fi
+          if compgen -G 'dist/*testhooks*' > /dev/null; then echo "the test-hooks binary must not be released"; exit 1; fi
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
+      - name: Stage the files in a draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"   # vX.Y.Z, checked above, so it is safe inside the jq string
+          api="repos/$GITHUB_REPOSITORY/releases"
+          # Lines of "id draft author".
+          releases() { gh api --paginate "$api" --jq ".[] | select(.tag_name == \"$tag\") | (.id | tostring) + \" \" + (.draft | tostring) + \" \" + .author.login"; }
+          # Drafts this workflow left at this tag in an earlier attempt are deleted, each by its id.
+          # A published release, or a draft someone else made, stops the job. Deleting a draft
+          # leaves the tag alone. Any API error fails the step.
+          found="$(releases)"
+          if awk '$2 == "false" { hit = 1 } END { exit !hit }' <<< "$found"; then echo "$tag is already published"; exit 1; fi
+          if awk 'NF && !($2 == "true" && $3 == "github-actions[bot]") { hit = 1 } END { exit !hit }' <<< "$found"; then
+            echo "a draft of $tag made by someone else exists; this workflow does not delete it"; exit 1
+          fi
+          while read -r old _; do
+            if [ -n "$old" ]; then echo "deleting leftover draft $old"; gh api -X DELETE "$api/$old"; fi
+          done <<< "$found"
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --target "$(git rev-parse HEAD)" \
+            --title "ggccstatus ${tag#v}" \
+            --notes "Binaries for Windows and Linux (x86_64 and aarch64) with SHA-256 checksums. The x86_64 binaries were tested by this workflow, the aarch64 Linux binary under emulation (qemu); the aarch64 Windows binary was built and checked but not run. Not code-signed. See README.md for installation and PLAN.md sections 2.7 to 2.9 for the measurements."
+          # The list can lag behind the create and the deletes for a moment.
+          for _ in 1 2 3 4 5 6; do
+            found="$(releases)"
+            [ "$(grep -c . <<< "$found")" = 1 ] && break
+            sleep 5
+          done
+          if [ "$(grep -c . <<< "$found")" != 1 ] || ! awk '$2 == "true" { hit = 1 } END { exit !hit }' <<< "$found"; then
+            echo "expected exactly one draft of $tag, found: $found"; exit 1
+          fi
+          id="${found%% *}"
+          sums="$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)"
+          echo "draft $id, SHA256SUMS $sums"
+          SUMS="$sums" bash tools/release-fetch.sh "$id" staged draft
+          { echo "id=$id"; echo "sums=$sums"; } >> "$GITHUB_OUTPUT"
 
   # The Windows binaries were cross-compiled on Linux; run the released x86_64 one on Windows
   # before anything is published.
@@ -87,22 +173,24 @@ jobs:
     needs: build
     runs-on: windows-2025
     timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
+    # Reading a draft release needs write access; this job changes nothing, and the step that runs
+    # the downloaded binary does not get the token.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist
+      - name: Download the staged files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.build.outputs.id }}
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: bash tools/release-fetch.sh "$ID" dist draft
 
-      - name: Checksums, version, import table and every fixture
+      - name: Version, import table and every fixture
         run: |
-          (cd dist && sha256sum -c SHA256SUMS)
           exe=dist/ggccstatus-x86_64-windows.exe
           built="$("$exe" --version)"
           if [ "$built" != "ggccstatus ${GITHUB_REF_NAME#v}" ]; then echo "version mismatch: $built"; exit 1; fi
@@ -122,15 +210,31 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: dist
-          path: dist
+          persist-credentials: false
 
-      - name: Create the release
+      - name: Publish the draft, after checking it again
         env:
           GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.build.outputs.id }}
+          SUMS: ${{ needs.build.outputs.sums }}
         run: |
-          (cd dist && sha256sum -c SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "ggccstatus ${GITHUB_REF_NAME#v}" \
-            --notes "Binaries for Windows and Linux (x86_64 and aarch64) with SHA-256 checksums. The x86_64 binaries were tested by this workflow; the aarch64 ones were built and checked but not run. Not code-signed. See README.md for installation and PLAN.md sections 2.7 and 2.8 for the measurements."
+          bash tools/release-fetch.sh "$ID" dist draft
+          # Its outcome is judged by the check below, also when gh reports an error after GitHub
+          # has already made the change.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false --jq '.html_url' || echo "the publish call reported an error"
+          # The release as published must still be the one checked: same id, tag, commit and files.
+          # A few tries, so that a moment's lag or a network error does not pull a good release.
+          for try in 1 2 3; do
+            if bash tools/release-fetch.sh "$ID" published published; then exit 0; fi
+            [ "$try" = 3 ] || sleep 10
+          done
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$ID" --jq .draft || true)" = true ]; then
+            echo "::error::release $ID is still a draft: publishing did not take effect; re-run the failed jobs"
+          elif [ "$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=true --jq .draft || true)" = true ]; then
+            echo "::error::release $ID failed its check after publishing and was turned back into a draft"
+          else
+            echo "::error::release $ID failed its check after publishing, and turning it back into a draft FAILED: it may be public; fix or delete it by hand"
+          fi
+          exit 1

@@ -14,7 +14,7 @@ It shows how full the context window is, how much of the 5-hour and weekly limit
 - No subprocesses. The git branch is read from `.git/HEAD` directly.
 - No config file, no cache, no state. It writes nothing but its one line.
 
-On Linux, CI traces a run and fails the build if the program makes any system call outside a short allowlist. On Windows the binary imports `kernel32.dll` and nothing else.
+On Linux, CI traces a render in fourteen situations (inside and outside a repository, worktrees, bad input, a terminal, a non-blocking stdin and more) and fails the build if the program makes any system call outside a short allowlist, opens anything but `.git` and `HEAD`, opens anything for writing or writes anywhere but stdout. A textual check of the source adds a tripwire for code no trace reaches: outside the tests, only one file may name the operating system's interface, and only for those calls. It catches the ordinary spellings and every evasive one tried so far, but a text check cannot prove it; the traces are the enforcement. On Windows the binary imports `kernel32.dll` and nothing else.
 
 ## Speed
 
@@ -25,13 +25,22 @@ Measured on Windows 11 through Git Bash, the way Claude Code runs it, 1000 inter
 | An executable that does nothing | 32.5 ms | 8.0 M cycles | 3.3 MB | 3 KB |
 | ggccstatus | 32.7 ms | 8.2 M cycles | 3.5 MB | 118 KB |
 
-About 28 ms of that is Git Bash starting (the difference between running through it and running directly), which no status line program can avoid. Run directly, ggccstatus takes about 5 ms on Windows and about 0.2 ms on Linux. The full numbers and method are in `PLAN.md` sections 2.5 to 2.8.
+About 28 ms of that is Git Bash starting (the difference between running through it and running directly), which no status line program can avoid. Run directly, ggccstatus takes about 5 ms on Windows.
+
+On Linux (Ubuntu 26.04 on an AMD Ryzen AI Max+ 395, through `/bin/sh`, 1000 interleaved runs, working directory in a git repository; measured while the machine was busy with other work, so the absolute times vary from run to run; in the three runs made, the difference from the do-nothing executable stayed between 0.04 and 0.06 ms):
+
+| | Median per render | Run directly | CPU time | Peak memory | Size |
+|---|---|---|---|---|---|
+| An executable that does nothing | 0.40 ms | 0.10 ms | 0.07 ms | 20 KB | 2 KB |
+| ggccstatus | 0.46 ms | 0.14 ms | 0.11 ms | 172 KB | 59 KB |
+
+The full numbers and method are in `PLAN.md` sections 2.5 to 2.9; `bash tools/bench-linux.sh` repeats the Linux measurement on your machine.
 
 ## Install
 
-1. Download the binary for your platform from the release page, or build it yourself (below). The release files are `ggccstatus-x86_64-windows.exe`, `ggccstatus-aarch64-windows.exe`, `ggccstatus-x86_64-linux`, `ggccstatus-aarch64-linux` and `SHA256SUMS`. To check a download: `sha256sum -c --ignore-missing SHA256SUMS`. The checksum file comes from the same page as the binaries, so it detects a damaged download, not a tampered release.
+1. Download the binary for your platform from the release page, or build it yourself (below). On Linux, version 1.0.1 fixes two bugs in 1.0.0 (see Changes); if the release page does not have it yet, build from source. On Windows the two versions behave the same. The release files are `ggccstatus-x86_64-windows.exe`, `ggccstatus-aarch64-windows.exe`, `ggccstatus-x86_64-linux`, `ggccstatus-aarch64-linux` and `SHA256SUMS`. To check a download: `sha256sum -c --ignore-missing SHA256SUMS`. The checksum file comes from the same page as the binaries, so it detects a damaged download, not a tampered release.
 2. Copy it to a path without spaces under a short name, for example `~/.local/bin/ggccstatus` or `C:/Users/you/.local/bin/ggccstatus.exe`. On Linux, make it executable: `chmod +x ~/.local/bin/ggccstatus`.
-3. Add this to `~/.claude/settings.json`:
+3. Make a copy of `~/.claude/settings.json` (for going back), then add this to it:
 
 ```json
 "statusLine": {
@@ -42,11 +51,22 @@ About 28 ms of that is Git Bash starting (the difference between running through
 }
 ```
 
-On Windows use forward slashes: Claude Code runs the command through Git Bash, which eats backslashes. On Linux the command is just the path, for example `~/.local/bin/ggccstatus`.
+On Windows use forward slashes: Claude Code runs the command through Git Bash, which eats backslashes. On Linux the command is just the path:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "/home/you/.local/bin/ggccstatus",
+  "padding": 0,
+  "refreshInterval": 60
+}
+```
+
+An absolute path works whatever shell runs the command; `~/.local/bin/ggccstatus` relies on that shell expanding `~`. On Linux the git reader needs kernel 4.11 or later (for `statx`); on older kernels, and in sandboxes that block `statx`, no branch is shown.
 
 `refreshInterval` keeps the reset countdowns moving while a session is idle; 60 seconds is enough because they are shown to the minute.
 
-Windows may warn about an unsigned download the first time. The binaries are not code-signed; building from source avoids the question. The x86_64 binaries are tested on every change; the aarch64 ones are built and checked but have not been run on aarch64 hardware.
+Windows may warn about an unsigned download the first time. The binaries are not code-signed; building from source avoids the question. The x86_64 binaries are tested on every change. The aarch64 Linux binary is run through the end-to-end tests under qemu emulation, and the aarch64 Windows binary is built and checked; neither has been run on aarch64 hardware.
 
 ## Options
 
@@ -73,14 +93,16 @@ Flag values use only letters, digits and `_ . + -`, so the same command works th
 - `5h` and `7d` are the subscription limits. They are missing for the first second of a session, after a window resets until the next reply, and always for API-key accounts, because Claude Code does not send them then.
 - `▲14` means usage is 14 points ahead of an even burn through the window. It is yellow from 5 and red from 20.
 - Percentages are green below 50, yellow from 50 and red from 80.
-- On a narrow terminal, segments are dropped in a fixed order; the three percentages are always kept.
-- `!json` means stdin was not usable JSON, `!flag` an unknown or invalid flag, `!panic` an internal error. The program always exits 0 so that the line is never blanked.
+- On a narrow terminal, segments are dropped in a fixed order; the three percentages are kept down to 15 columns, and below that the line is cut.
+- `!json` means stdin was not usable JSON, `!flag` an unknown or invalid flag, `!panic` an internal error. The program exits 0 in all of these cases so that the line is never blanked; only a signal can end it otherwise (on Linux, SIGPIPE when whatever reads its output has already gone, when nothing would be shown anyway).
 
 ## Git branch
 
 The branch is found by reading `.git` and `HEAD`, never by running git. To keep that safe in an untrusted checkout, the reader refuses network and device paths, a `HEAD` larger than 512 bytes or a `.git` file larger than a kilobyte, repositories owned by another user (Linux), and symlinks or junctions in place of `.git` or `HEAD` (Windows).
 
-It is not a sandbox. A symlink in the middle of a path is still followed by the operating system, on Linux a symlinked `.git` or `HEAD` that points at one of your own files is followed, and a working directory on a network mount whose server has gone away can stall the lookup. The details are in `PLAN.md` section 6.5. `--no-git` turns the lookup off entirely.
+On Linux `HEAD` itself must be yours too: after `sudo git switch` it is root's, and the branch disappears until ownership is restored. A repository used under a different user id (a container's root over a bind mount) shows no branch either.
+
+It is not a sandbox. A symlink in the middle of a path is still followed by the operating system, and on Linux a symlinked `.git` or `HEAD` that points at one of your own files is followed. Someone who can write to a directory on the path (a shared group-writable directory, or a project under `/tmp`) and wins a race can make the program open, though never read, a file or device you have access to. A working directory on a network mount whose server has gone away can stall the lookup. The details are in `PLAN.md` section 6.5. `--no-git` turns the lookup off entirely.
 
 ## Build from source
 
@@ -93,18 +115,29 @@ bash tools/test.sh                  # unit, golden and mutation tests
 python3 -I tools/e2e.py             # end-to-end tests of the built binary (python on Windows)
 ```
 
-The result is `zig-out/bin/ggccstatus-<target>[.exe]`.
+The result is `zig-out/bin/ggccstatus-<target>[.exe]`. To install a Linux build: `install -D -m 755 zig-out/bin/ggccstatus-x86_64-linux ~/.local/bin/ggccstatus` (or `-aarch64-linux`).
 
-## Coming from previous
+On Linux there is more:
 
-ggccstatus shows the same core information from the same stdin fields, without the network fallback, the plan tier, the GitHub user or the changed-file counts. It does not read or migrate previous's settings.
+```sh
+GGCC_E2E_SUDO=1 python3 -I tools/e2e.py      # also the repositories owned by another user (needs passwordless sudo)
+bash tools/build.sh aarch64-linux && GGCC_E2E_RUNNER=qemu-aarch64-static \
+  python3 -I tools/e2e.py --target aarch64-linux   # the aarch64 binary under qemu-user
+bash tools/linux-gates.sh zig-out/bin/ggccstatus-x86_64-linux gates-out   # system-call gates (needs strace)
+bash tools/bench-linux.sh                    # benchmark this machine and apply the CI thresholds
+```
 
-After switching, these previous files (names as of v0.17.0) are no longer used and can be deleted if you do not plan to go back. ggccstatus never touches them:
-
-- in the Claude directory (`~/.claude`): `.statusline-cache.json`, `.gh-users-cache.json`, `.dark-mode-cache.json` and the `.git-status-cache` folder. Leftover `.tmp-*` files there are also previous's; delete those only while no Claude Code session is running, and treat them as sensitive, because one of them can hold a copy of your login token;
-- its configuration: `~/.config/previous/config.toml` (and the older `~/.config/previous.json`);
-- the binary itself.
+`tools/bench-linux.sh` builds the binary and the do-nothing baseline, times both 1000 times through `/bin/sh` and directly, reads their CPU time and peak memory, checks the thresholds CI uses and runs the gates. Peak memory was exact to the page on the kernel measured (Linux 7.0); the script checks that first on yours, with a calibration program, and stops if it does not pass. It writes its results under `bench/results/raw/`. `BENCH_CPU=N` pins the runs to one CPU; `RUNS` and `COLD_RUNS` change the counts. Peak memory is read by stopping each run under ptrace at its exit, which Linux allows for a program's own child unless ptrace has been locked down (`kernel.yama.ptrace_scope` 2 or 3). Measure on an idle machine: the comparison with the baseline stays fair under load, but the absolute times do not.
 
 ## Going back
 
-Change `statusLine.command` back to what it was, or delete the `statusLine` block. ggccstatus leaves nothing else behind: no files, no caches, no registry entries.
+Put back the copy of `settings.json` made when installing, or change `statusLine.command` back to what it was, or delete the `statusLine` block. ggccstatus leaves nothing else behind: no files, no caches, no registry entries. Whatever your previous status line stored is left as it was; its own documentation says what can be deleted.
+
+## Changes
+
+- **1.0.1** (not yet released): two Linux fixes; Windows behaves as in 1.0.0, and no flag or output changed.
+  - When Claude Code, or whatever runs the program, passes a non-blocking stdin, the program now waits for the input instead of treating the empty first read as the end, which in 1.0.0 showed `!json`.
+  - The git reader refuses a short read of `.git` or `HEAD` that claims to be larger than what was read (which a network or FUSE file system could produce; no local one does): no branch is shown instead of a cut one.
+
+  Also new: Linux is now measured on a desktop as well as on CI runners, including peak memory, and CI traces fourteen situations instead of one; the aarch64 Linux binary is run through the end-to-end tests under emulation.
+- **1.0.0** (2026-12-04): first release.

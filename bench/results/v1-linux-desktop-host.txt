@@ -1,0 +1,14 @@
+date: 2026-12-05T00:06:41Z
+kernel: Linux 7.0.0-44-generic x86_64
+os: Ubuntu 26.04.1 LTS
+cpu: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (32 logical CPUs)
+governor: powersave
+/bin/sh: /usr/bin/dash
+file system of the payload directory: tmpfs
+commit: ad99dcd
+binary: zig-out/bin/ggccstatus-x86_64-linux, 60528 bytes, sha256 1bad573ea191f82dcbc978885a313fc76f862eedf37cd9424586c97874a33beb
+peak-memory calibration: 1000 pages added 4000 KB (0 pages: 16 KB)
+pinned to CPU: no
+load average before: 34.33 31.24 32.56
+line: ctx █░░░░░░░ 12%  5h ▌░░░░░░░ 7%  7d ▍░░░░░░░ 5% 5d1h  Fable 5.2 medium  /tmp/ggcc-bench-RWykD9/repo  ggcc-bench-branch +321 -50  54m  v2.1.336
+load average after: 33.49 31.16 32.52

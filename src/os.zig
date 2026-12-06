@@ -70,6 +70,7 @@ fn rc(v: usize) isize {
 }
 
 const EINTR: isize = 4;
+const EAGAIN: isize = 11; // the same number on x86_64 and aarch64
 const ENOENT: isize = 2;
 const ENOTDIR: isize = 20;
 
@@ -126,11 +127,24 @@ pub fn readStdin(buf: []u8) usize {
             if (n < buf.len) n += got;
         }
     } else {
+        // A parent may hand over a non-blocking stdin (O_NONBLOCK belongs to the open file, which
+        // the parent shares). A read then fails with EAGAIN until data arrives; that is not the end
+        // of input, so wait for it. The cap only guards against a descriptor that keeps reporting
+        // itself ready without ever delivering anything.
+        var waits: u32 = 0;
         while (true) {
             const dst: []u8 = if (n < buf.len) buf[n..] else &scratch;
             const r = rc(linux.read(0, dst.ptr, dst.len));
             if (r == -EINTR) continue;
+            if (r == -EAGAIN and waits < 1024) {
+                waits += 1;
+                var fds = [_]linux.pollfd{.{ .fd = 0, .events = linux.POLL.IN }};
+                const pr = rc(linux.ppoll(&fds, 1, null, null));
+                if (pr < 0 and pr != -EINTR) break;
+                continue;
+            }
             if (r <= 0) break;
+            waits = 0;
             if (n < buf.len) n += @intCast(r);
         }
     }
@@ -411,8 +425,16 @@ pub const WinArgs = struct {
 /// Reads small regular files for the git reader and nothing else. What it refuses is listed in
 /// PLAN.md 6.5; in short: anything that is not a plain local file the current user owns.
 pub const Fs = struct {
-    pub fn read(_: Fs, path: []const u8, buf: []u8) git.ReadResult {
-        return if (is_windows) readWindows(path, buf) else readLinux(path, buf);
+    /// Linux: the effective user id that every file must belong to. Read once, by `init`. No
+    /// default, so that `Fs{}` cannot compile and silently mean "owned by root".
+    me: u32,
+
+    pub fn init() Fs {
+        return .{ .me = if (is_windows) 0 else linux.geteuid() };
+    }
+
+    pub fn read(self: Fs, path: []const u8, buf: []u8) git.ReadResult {
+        return if (is_windows) readWindows(path, buf) else readLinux(self.me, path, buf);
     }
 
     fn readWindows(path: []const u8, buf: []u8) git.ReadResult {
@@ -463,13 +485,14 @@ pub const Fs = struct {
     const AT_NO_AUTOMOUNT: u32 = 0x800;
     const AT_EMPTY_PATH: u32 = 0x1000;
 
-    fn readLinux(path: []const u8, buf: []u8) git.ReadResult {
+    /// `me` is the user every file must belong to (the effective user id; a parameter so that the
+    /// ownership rule can be tested without a second account).
+    fn readLinux(me: u32, path: []const u8, buf: []u8) git.ReadResult {
         var zbuf: [git.max_path + 1]u8 = undefined;
         if (path.len > git.max_path or std.mem.indexOfScalar(u8, path, 0) != null) return .other;
         @memcpy(zbuf[0..path.len], path);
         zbuf[path.len] = 0;
         const zpath: [*:0]const u8 = @ptrCast(&zbuf);
-        const me = linux.geteuid();
 
         var st: linux.Statx = undefined;
         const sr = rc(linux.statx(linux.AT.FDCWD, zpath, AT_NO_AUTOMOUNT, .{ .TYPE = true, .UID = true }, &st));
@@ -487,13 +510,17 @@ pub const Fs = struct {
         if (fd_rc < 0) return .other;
         const fd: linux.fd_t = @intCast(fd_rc);
         defer _ = linux.close(fd);
-        if (rc(linux.statx(fd, "", AT_EMPTY_PATH, .{ .TYPE = true, .UID = true }, &st)) != 0) return .other;
+        if (rc(linux.statx(fd, "", AT_EMPTY_PATH, .{ .TYPE = true, .UID = true, .SIZE = true }, &st)) != 0) return .other;
         if (st.uid != me or st.mode & linux.S.IFMT != linux.S.IFREG) return .other;
         while (true) {
             const r = rc(linux.read(fd, buf.ptr, buf.len));
             if (r == -EINTR) continue;
             if (r < 0) return .other;
-            return .{ .ok = @intCast(r) };
+            const n: usize = @intCast(r);
+            // One read is enough for a local file this small. A short read of a file that claims
+            // to be larger (some network or FUSE file systems) would cut a branch name: refuse it.
+            if (n < buf.len and n != st.size) return .other;
+            return .{ .ok = n };
         }
     }
 };
@@ -501,6 +528,130 @@ pub const Fs = struct {
 // ---------------------------------------------------------------------------------------------
 
 const testing = std.testing;
+
+/// A scratch directory under /tmp for the Linux file-reader tests, removed by `deinit`.
+const LinuxScratch = struct {
+    dir: [64]u8 = undefined,
+    len: usize = 0,
+    made: [16][96]u8 = undefined,
+    made_len: [16]usize = undefined,
+    made_dir: [16]bool = undefined,
+    count: usize = 0,
+
+    fn init() !LinuxScratch {
+        var self: LinuxScratch = .{};
+        const name = try std.fmt.bufPrint(&self.dir, "/tmp/ggcc-os-test-{d}-{d}", .{ linux.getpid(), now() });
+        self.len = name.len;
+        self.dir[self.len] = 0;
+        // A failure here fails the test rather than skipping it: a skipped ownership test would
+        // read as a pass.
+        if (rc(linux.mkdirat(linux.AT.FDCWD, @ptrCast(&self.dir), 0o700)) != 0) return error.TestSetupFailed;
+        return self;
+    }
+
+    fn path(self: *LinuxScratch, name: []const u8, out: []u8) [:0]const u8 {
+        const p = std.fmt.bufPrint(out[0 .. out.len - 1], "{s}/{s}", .{ self.dir[0..self.len], name }) catch unreachable;
+        out[p.len] = 0;
+        return out[0..p.len :0];
+    }
+
+    fn remember(self: *LinuxScratch, p: []const u8, is_dir: bool) void {
+        @memcpy(self.made[self.count][0..p.len], p);
+        self.made[self.count][p.len] = 0;
+        self.made_len[self.count] = p.len;
+        self.made_dir[self.count] = is_dir;
+        self.count += 1;
+    }
+
+    fn file(self: *LinuxScratch, name: []const u8, content: []const u8) !void {
+        var buf: [96]u8 = undefined;
+        const p = self.path(name, &buf);
+        const fd = rc(linux.openat(linux.AT.FDCWD, p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600));
+        if (fd < 0) return error.TestSetupFailed;
+        defer _ = linux.close(@intCast(fd));
+        if (rc(linux.write(@intCast(fd), content.ptr, content.len)) != content.len) return error.TestSetupFailed;
+        self.remember(p, false);
+    }
+
+    fn mkdir(self: *LinuxScratch, name: []const u8) !void {
+        var buf: [96]u8 = undefined;
+        const p = self.path(name, &buf);
+        if (rc(linux.mkdirat(linux.AT.FDCWD, p, 0o700)) != 0) return error.TestSetupFailed;
+        self.remember(p, true);
+    }
+
+    fn fifo(self: *LinuxScratch, name: []const u8) !void {
+        var buf: [96]u8 = undefined;
+        const p = self.path(name, &buf);
+        if (rc(linux.mknodat(linux.AT.FDCWD, p, linux.S.IFIFO | 0o600, 0)) != 0) return error.TestSetupFailed;
+        self.remember(p, false);
+    }
+
+    fn symlink(self: *LinuxScratch, target: [:0]const u8, name: []const u8) !void {
+        var buf: [96]u8 = undefined;
+        const p = self.path(name, &buf);
+        if (rc(linux.symlinkat(target, linux.AT.FDCWD, p)) != 0) return error.TestSetupFailed;
+        self.remember(p, false);
+    }
+
+    fn deinit(self: *LinuxScratch) void {
+        var i = self.count;
+        while (i > 0) {
+            i -= 1;
+            const p: [*:0]const u8 = @ptrCast(&self.made[i]);
+            _ = linux.unlinkat(linux.AT.FDCWD, p, if (self.made_dir[i]) linux.AT.REMOVEDIR else 0);
+        }
+        _ = linux.unlinkat(linux.AT.FDCWD, @ptrCast(&self.dir), linux.AT.REMOVEDIR);
+    }
+};
+
+test "Linux file reader: kinds of path, ownership and size limits" {
+    if (is_windows) return error.SkipZigTest;
+    var t = try LinuxScratch.init();
+    defer t.deinit();
+    try t.mkdir("repo");
+    try t.mkdir("repo/.git");
+    try t.file("repo/.git/HEAD", "ref: refs/heads/main\n");
+    try t.fifo("fifo");
+    var head_buf: [96]u8 = undefined;
+    const head = t.path("repo/.git/HEAD", &head_buf);
+    try t.symlink(head, "link-to-head");
+    try t.symlink("/dev/zero", "link-to-device");
+
+    const me = linux.geteuid();
+    const someone_else = me +% 1;
+    var p: [96]u8 = undefined;
+    var buf: [513]u8 = undefined;
+
+    try testing.expectEqual(git.ReadResult.is_dir, Fs.readLinux(me, t.path("repo/.git", &p), &buf));
+    switch (Fs.readLinux(me, t.path("repo/.git/HEAD", &p), &buf)) {
+        .ok => |n| try testing.expectEqualStrings("ref: refs/heads/main\n", buf[0..n]),
+        else => return error.TestUnexpectedResult,
+    }
+    // The ownership rule, for a directory and for a file: owned by anyone else means refused.
+    try testing.expectEqual(git.ReadResult.other, Fs.readLinux(someone_else, t.path("repo/.git", &p), &buf));
+    try testing.expectEqual(git.ReadResult.other, Fs.readLinux(someone_else, t.path("repo/.git/HEAD", &p), &buf));
+    try testing.expectEqual(git.ReadResult.not_found, Fs.readLinux(me, t.path("repo/missing", &p), &buf));
+    // A path that runs through a regular file is "not found", so the search goes on upwards.
+    try testing.expectEqual(git.ReadResult.not_found, Fs.readLinux(me, t.path("repo/.git/HEAD/x", &p), &buf));
+    // Neither a FIFO nor a device is read; neither may block.
+    try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, t.path("fifo", &p), &buf));
+    try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, t.path("link-to-device", &p), &buf));
+    // A symlink to one of our own regular files is followed (PLAN.md 6.5 lists this as residual).
+    try testing.expect(Fs.readLinux(me, t.path("link-to-head", &p), &buf) == .ok);
+    // Paths the kernel would read differently from what was asked are refused before any call.
+    try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, "/tmp/a\x00b", &buf));
+    var long: [git.max_path + 1]u8 = undefined;
+    @memset(&long, 'x');
+    long[0] = '/';
+    try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, &long, &buf));
+    // A buffer smaller than the file: the read fills it, and the caller sees that it is full.
+    var small: [4]u8 = undefined;
+    switch (Fs.readLinux(me, t.path("repo/.git/HEAD", &p), &small)) {
+        .ok => |n| try testing.expectEqual(@as(usize, 4), n),
+        else => return error.TestUnexpectedResult,
+    }
+}
 
 fn expectArgs(comptime cmd: []const u8, expected: []const []const u8) !void {
     var it = WinArgs.init(std.unicode.utf8ToUtf16LeStringLiteral(cmd));

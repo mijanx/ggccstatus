@@ -1,0 +1,15 @@
+ok   at least 1000 runs per candidate: 1000 runs
+ok   wrapped median within 2 ms of empty: 0.46 ms vs 0.40 ms (delta +0.06 ms)
+ok   direct median within 0.5 ms of empty: 0.14 ms vs 0.10 ms (delta +0.04 ms)
+ok   CPU time close to the baseline: 0.11 ms vs 0.07 ms (limit 0.36 ms)
+ok   peak memory within 512 KB of empty: 172 KB vs 20 KB (delta +152 KB)
+ok   binary at most 200 KiB: 59 KiB
+all thresholds met
+--- no-repo-deep
+ok   at least 1000 runs per candidate: 1000 runs
+ok   wrapped median within 2 ms of empty: 0.68 ms vs 0.56 ms (delta +0.12 ms)
+ok   direct median within 0.5 ms of empty: 0.24 ms vs 0.14 ms (delta +0.10 ms)
+ok   CPU time close to the baseline: 0.17 ms vs 0.07 ms (limit 0.37 ms)
+ok   peak memory within 512 KB of empty: 172 KB vs 20 KB (delta +152 KB)
+ok   binary at most 200 KiB: 59 KiB
+all thresholds met

@@ -7,7 +7,7 @@ const render = @import("render.zig");
 const flags = @import("flags.zig");
 const git = @import("git.zig");
 
-pub const version = "1.0.0";
+pub const version = "1.0.1";
 
 pub const panic = @import("panic.zig");
 
@@ -98,7 +98,7 @@ pub fn run() void {
         const git_dir = os.env("GIT_DIR", &git_dir_buf);
         const ceilings = os.env("GIT_CEILING_DIRECTORIES", &ceil_buf);
         if (cwd.len > 0 and !cut and git_dir != .too_long and ceilings != .too_long) {
-            env.branch = git.findBranch(os.Fs{}, .{
+            env.branch = git.findBranch(os.Fs.init(), .{
                 .cwd = cwd,
                 .git_dir = if (git_dir == .value) git_dir.value else "",
                 .ceilings = if (ceilings == .value) ceilings.value else "",

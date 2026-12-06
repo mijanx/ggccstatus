@@ -6,22 +6,29 @@ Usage:
       --candidate spike=zig-out/spike/spike-x86_64-windows.exe \
       [--candidate "other=C:/path/other.exe --flag"] [--out bench/results/x.md] [--json bench/results/x.json]
 
+The captured fixtures have a Windows working directory, so on Linux they never reach the git
+reader. For a Linux measurement that does, use tools/bench-linux.sh, which writes payloads whose
+working directory exists on the machine and passes the options CI uses. The --hwm measurement
+needs ptrace on the launcher's own child, which Linux allows by default (Yama ptrace_scope 0 or 1).
+
 For every candidate it measures, interleaved round-robin so drift hits all candidates equally:
   wrapped  wall time of  <shell> -c "<exe>" < fixture   (Git Bash on Windows, sh on Linux)
   direct   wall time, user+kernel CPU time, CPU cycles (Windows; finer than the 15.6 ms CPU-time tick)
            and peak memory of the exe spawned directly. On Linux, CPU time and peak memory are taken
            through --rusage-launcher (spike/rusage.zig): a child forked straight from Python inherits
            Python's peak-memory counter across exec, so its own ru_maxrss says nothing about the
-           candidate. The launcher's figure is approximate at this scale: it includes the few
-           pages the launcher had resident at the fork, and it reads 0 when the program exits
-           before the kernel's batched page accounting has recorded anything. Without the
-           launcher those two columns read n/a.
+           candidate. CPU time comes from a plain launcher run; peak memory from a second run with
+           --hwm, which stops the candidate under ptrace at its exit and reads its VmHWM (exact to
+           the page). The two runs are separate because the ptrace stop adds kernel time. Without
+           the launcher those two columns read n/a.
   cold     wall time of the first run of a freshly written, never-seen file (antivirus scan on Windows)
 
 Every run must exit 0 and print exactly what the candidate printed during warm-up, so a run that
 failed to receive stdin or crashed early cannot be counted as fast. Only the candidate named "empty"
 may print nothing. Candidates whose output legitimately changes between runs (a countdown, say) are
-listed with --volatile and are only required to print something.
+listed with --volatile and are only required to print something; give them --expect NAME=TEXT as
+well, so that every run must still contain TEXT (a branch name, say) and a fallback line such as
+"ggccstatus !json" cannot pass as a fast render.
 
 The harness adds a constant spawn overhead to every number; compare candidates, not absolutes.
 Candidate commands are split on whitespace: executable paths and arguments must not contain spaces
@@ -75,6 +82,7 @@ class Candidate:
         self.argv = [os.path.abspath(parts[0])] + parts[1:]
         self.expected = None
         self.volatile = False
+        self.must_contain = []
         self.data = {k: [] for k in ("wrapped", "direct", "cpu", "peak", "cycles", "cold")}
 
     def shell_argv(self):
@@ -92,6 +100,9 @@ class Candidate:
             sys.exit(f"{self.name}: {what} run printed nothing")
         if self.expected is not None and not self.volatile and out != self.expected:
             sys.exit(f"{self.name}: {what} run printed {out!r}, expected {self.expected!r}")
+        for text in self.must_contain:
+            if text not in out:
+                sys.exit(f"{self.name}: {what} run printed {out[:200]!r}, which does not contain {text!r}")
 
 
 def run_piped(argv, payload, measure):
@@ -119,20 +130,24 @@ def run_piped(argv, payload, measure):
 RUSAGE_LAUNCHER = None
 
 
-def run_rusage_posix(argv, payload):
-    """Run through the rusage launcher. Returns (cpu_us, peak_kb, stdout) for the candidate."""
-    p = subprocess.run([RUSAGE_LAUNCHER] + argv, input=payload, capture_output=True)
+def run_rusage_posix(argv, payload, hwm=False):
+    """Run through the rusage launcher. Returns (cpu_us, peak_kb, stdout) for the candidate: with
+    hwm, peak_kb is the exact high-water mark and cpu_us includes the ptrace stop; without it,
+    cpu_us is clean and peak_kb is ru_maxrss, which reads 0 for a program this small."""
+    p = subprocess.run([RUSAGE_LAUNCHER] + (["--hwm"] if hwm else []) + argv, input=payload, capture_output=True)
     # The launcher's line is the last thing on stderr, whatever the candidate wrote before it.
-    found = re.findall(rb"ggcc-rusage maxrss_kb=(\d+) cpu_us=(\d+) exit=(\d+)", p.stderr)
+    found = re.findall(rb"ggcc-rusage maxrss_kb=(\d+)(?: hwm_kb=(-?\d+))? cpu_us=(\d+) exit=(\d+)", p.stderr)
     if not found:
         sys.exit(f"rusage launcher printed no result for {argv[0]}: {p.stderr[-200:]!r}")
-    peak, cpu, code = (int(x) for x in found[-1])
-    if code != 0:
-        sys.exit(f"rusage launcher: {argv[0]} exited with {code}")
-    return float(cpu), float(peak), p.stdout
+    maxrss, hwm_kb, cpu, code = found[-1]
+    if int(code) != 0:
+        sys.exit(f"rusage launcher: {argv[0]} exited with {int(code)}")
+    if hwm and (not hwm_kb or int(hwm_kb) <= 0):
+        sys.exit(f"rusage launcher could not read the peak resident set of {argv[0]} (hwm_kb={hwm_kb!r})")
+    return float(cpu), float(int(hwm_kb) if hwm else int(maxrss)), p.stdout
 
 
-def run_direct_posix(argv, payload, exact=True):
+def run_direct_posix(argv, payload, exact=True, must=()):
     """POSIX direct run: wall time of the plain spawn; CPU and memory through the launcher."""
     r, w = os.pipe()
     t0 = time.perf_counter_ns()
@@ -153,16 +168,21 @@ def run_direct_posix(argv, payload, exact=True):
     p.stdout.close()
     cpu = peak = None
     if RUSAGE_LAUNCHER:
-        cpu, peak, launched_out = run_rusage_posix(argv, payload)
-        # The measured run must have done the same work as the timed one, which the caller checks.
-        same = launched_out == out if exact else bool(launched_out.strip()) == bool(out.strip())
-        if not same:
-            sys.exit(f"rusage launcher: {argv[0]} printed {launched_out[:80]!r}, the plain run printed {out[:80]!r}")
+        cpu, _, launched_out = run_rusage_posix(argv, payload)
+        _, peak, traced_out = run_rusage_posix(argv, payload, hwm=True)
+        # The measured runs must have done the same work as the timed one, which the caller checks.
+        for what, got in (("launcher", launched_out), ("traced launcher", traced_out)):
+            for text in must:
+                if text not in got:
+                    sys.exit(f"{what}: {argv[0]} printed {got[:200]!r}, which does not contain {text!r}")
+            same = got == out if exact else bool(got.strip()) == bool(out.strip())
+            if not same:
+                sys.exit(f"{what}: {argv[0]} printed {got[:80]!r}, the plain run printed {out[:80]!r}")
     return wall, cpu, peak, None, p.returncode, out
 
 
-def run_direct(argv, payload, exact=True):
-    return run_piped(argv, payload, True) if IS_WIN else run_direct_posix(argv, payload, exact)
+def run_direct(argv, payload, exact=True, must=()):
+    return run_piped(argv, payload, True) if IS_WIN else run_direct_posix(argv, payload, exact, must)
 
 
 def summarize(xs):
@@ -186,6 +206,7 @@ def main():
     ap.add_argument("--cold-runs", type=int, default=10)
     ap.add_argument("--candidate", action="append", required=True, help='name=path  or  "name=path --flag"')
     ap.add_argument("--volatile", action="append", default=[], help="candidate whose output may change between runs")
+    ap.add_argument("--expect", action="append", default=[], help="NAME=TEXT: every run of NAME must print TEXT")
     ap.add_argument("--rusage-launcher", help="Linux: path of the built spike/rusage.zig helper")
     ap.add_argument("--out")
     ap.add_argument("--json")
@@ -200,12 +221,18 @@ def main():
         RUSAGE_LAUNCHER = os.path.abspath(args.rusage_launcher)
     payload = open(args.fixture, "rb").read()
     cands = [Candidate(c) for c in args.candidate]
+    by_name = {c.name: c for c in cands}
+    for spec in args.expect:
+        name, _, text = spec.partition("=")
+        if name not in by_name or not text:
+            sys.exit(f"--expect {spec!r}: give NAME=TEXT for a candidate named with --candidate")
+        by_name[name].must_contain.append(text.encode("utf-8"))
 
     # Warm-up. Only the baseline named "empty" may print nothing.
     samples = {}
     for c in cands:
         for _ in range(5):
-            res = run_direct(c.argv, payload, c.name not in args.volatile)
+            res = run_direct(c.argv, payload, c.name not in args.volatile, c.must_contain)
         c.volatile = c.name in args.volatile
         c.check(res[4], res[5], "warm-up")
         c.expected = res[5]
@@ -218,7 +245,7 @@ def main():
             c.check(code, out, "wrapped")
             c.data["wrapped"].append(wall)
         for c in order:
-            wall, cpu, peak, cycles, code, out = run_direct(c.argv, payload, not c.volatile)
+            wall, cpu, peak, cycles, code, out = run_direct(c.argv, payload, not c.volatile, c.must_contain)
             c.check(code, out, "direct")
             c.data["direct"].append(wall)
             c.data["cpu"].append(cpu)

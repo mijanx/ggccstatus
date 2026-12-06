@@ -78,24 +78,37 @@ jobs:
           strace -f -c -o strace.txt ./zig-out/spike/spike-x86_64-linux < fixtures/01-plain-rl-ctx-prompted-cache.json
           cat strace.txt
           mkdir -p bench-out && cp strace.txt bench-out/strace-${{ matrix.target }}.txt
-          # The launcher must run both binaries and report a sane peak: well under 2 MB. Zero is
-          # allowed, because the kernel accounts resident pages in batches and a tiny program can
-          # exit before the first batch is recorded.
+          # The launcher must run both binaries and, with --hwm, report a real peak: above zero
+          # and well under 2 MB. (Its plain ru_maxrss figure reads 0 for programs this small.)
           for name in empty spike; do
             code=0
-            ./zig-out/spike/rusage-x86_64-linux "./zig-out/spike/$name-x86_64-linux" \
+            ./zig-out/spike/rusage-x86_64-linux --hwm "./zig-out/spike/$name-x86_64-linux" \
               < fixtures/01-plain-rl-ctx-prompted-cache.json 2> rusage.txt || code=$?
             echo "$name: launcher exit $code: $(cat rusage.txt)"
-            peak="$(sed -n 's/.*maxrss_kb=\([0-9]*\).*/\1/p' rusage.txt | tail -n1)"
-            if [ "$code" -ne 0 ] || [ -z "$peak" ] || [ "$peak" -ge 2048 ]; then
+            peak="$(sed -n 's/.*hwm_kb=\([0-9]*\).*/\1/p' rusage.txt | tail -n1)"
+            if [ "$code" -ne 0 ] || [ -z "$peak" ] || [ "$peak" -le 0 ] || [ "$peak" -ge 2048 ]; then
               echo "implausible result for $name: peak '$peak' KB"; exit 1
             fi
           done
-          # And it must really measure memory: a program that fills 64 MB has to show at least half of it.
-          "$PWD/zig-out/spike/rusage-x86_64-linux" /usr/bin/python3 -I -c 'b = bytes(range(256)) * (1 << 18)' 2> rusage.txt
+          # It must measure memory, not guess: a program that fills 64 MB shows at least half of
+          # it in both figures, and touching 1000 more pages raises the peak by 1000 pages, give
+          # or take one. Address-space randomisation is off for that (setarch -R): a random stack
+          # offset moves a single run's peak by a page either way.
+          "$PWD/zig-out/spike/rusage-x86_64-linux" --hwm /usr/bin/python3 -I -c 'b = bytes(range(256)) * (1 << 18)' 2> rusage.txt
           cat rusage.txt
-          peak="$(sed -n 's/.*maxrss_kb=\([0-9]*\).*/\1/p' rusage.txt | tail -n1)"
-          if [ -z "$peak" ] || [ "$peak" -le 32768 ]; then echo "launcher under-reports memory: '$peak' KB"; exit 1; fi
+          for key in maxrss_kb hwm_kb; do
+            peak="$(sed -n "s/.*$key=\([0-9]*\).*/\1/p" rusage.txt | tail -n1)"
+            if [ -z "$peak" ] || [ "$peak" -le 32768 ]; then echo "launcher under-reports memory: $key '$peak' KB"; exit 1; fi
+          done
+          hwm() { setarch -R ./zig-out/spike/rusage-x86_64-linux --hwm ./zig-out/spike/pages-x86_64-linux "$1" < /dev/null 2>&1 | sed -n 's/.*hwm_kb=\([0-9]*\).*/\1/p'; }
+          base="$(hwm 0)"; more="$(hwm 1000)"
+          echo "peak with 0 pages touched: $base KB; with 1000: $more KB"
+          delta=$((more - base))
+          if [ "$delta" -lt 3996 ] || [ "$delta" -gt 4004 ]; then echo "peak memory is not exact: 1000 pages added $delta KB"; exit 1; fi
+          # A program that execs another (an env or shell wrapper) must survive the ptrace stop.
+          ./zig-out/spike/rusage-x86_64-linux --hwm /usr/bin/env true 2> rusage.txt < /dev/null
+          cat rusage.txt
+          grep -q ' exit=0$' rusage.txt || { echo "the launcher broke a program that execs another"; exit 1; }
 
       - name: Benchmark
         run: |
@@ -114,14 +127,19 @@ jobs:
           for name, c in json.load(open(sys.argv[1]))["candidates"].items():
               peak, cpu = c["peak_kb"], c["cpu_us"]
               print(name, "peak", peak and peak["median"], "KB; cpu", cpu and cpu["median"], "us")
-              if not peak or not cpu or not (0 <= peak["median"] < 2048):
+              if not peak or not cpu or not (0 < peak["median"] < 2048):
                   sys.exit(f"{name}: Linux CPU or peak memory was not measured, or is implausible")
           PY
 
+      # The tables are in the job summary above, which does not count against the account's
+      # artifact storage. The raw files are a convenience: kept three days, and a full storage
+      # quota does not fail the job.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: bench-${{ matrix.target }}
           path: bench-out/
+          retention-days: 3
 
   test:
     strategy:
@@ -157,6 +175,14 @@ jobs:
       - name: Golden files are up to date
         run: ${{ matrix.py }} -I tools/golden.py --check
 
+      - name: The source check catches every known way around it (Linux tools)
+        if: runner.os == 'Linux'
+        run: python3 -I tools/test-source-gate.py
+
+      # On Windows too: the release workflow runs release-fetch.sh in Git Bash.
+      - name: The release download check refuses every altered release (offline, fake gh)
+        run: bash tools/test-release-fetch.sh
+
   product:
     strategy:
       fail-fast: false
@@ -168,7 +194,8 @@ jobs:
             py: python3
             bench_extra: "--rusage-launcher zig-out/spike/rusage-x86_64-linux"
             # On Linux a whole run takes about a millisecond, so 2 ms alone would let it triple.
-            check_extra: "--max-direct-delta-ms 0.5"
+            # Peak memory is exact there (the launcher's --hwm mode), so it is gated too.
+            check_extra: "--max-direct-delta-ms 0.5 --max-peak-delta-kb 512"
           - os: windows-2025
             target: x86_64-windows
             exe: ".exe"
@@ -202,17 +229,24 @@ jobs:
           GGCC_E2E_SUDO: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: ${{ matrix.py }} -I tools/e2e.py --target ${{ matrix.target }}
 
+      # The aarch64 Linux binary is published too, so it is run as well: the same end-to-end
+      # tests, under user-mode emulation. Its raw system calls and structure layouts differ from
+      # x86_64's, which is what this catches. (Speed and the system-call trace are x86_64 only.)
+      - name: End-to-end tests of the aarch64 Linux binary (qemu)
+        if: runner.os == 'Linux'
+        env:
+          GGCC_E2E_SUDO: "1"
+          GGCC_E2E_RUNNER: qemu-aarch64-static
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-user-static
+          file zig-out/bin/ggccstatus-aarch64-linux | tee /dev/stderr | grep -q 'ARM aarch64.*statically linked'
+          python3 -I tools/e2e.py --target aarch64-linux
+
       - name: A payload whose working directory is a real repository
         run: |
           mkdir -p e2e-repo/.git product-out
           printf 'ref: refs/heads/ggcc-e2e-branch\n' > e2e-repo/.git/HEAD
-          ${{ matrix.py }} -I - <<'PY'
-          import json, os
-          d = json.load(open("fixtures/01-plain-rl-ctx-prompted-cache.json", encoding="utf-8"))
-          d["cwd"] = d["workspace"]["current_dir"] = os.path.abspath("e2e-repo")
-          with open("product-out/in-repo.json", "w", encoding="utf-8", newline="\n") as fh:
-              fh.write(json.dumps(d, separators=(",", ":")) + "\n")
-          PY
+          ${{ matrix.py }} -I tools/payload.py e2e-repo product-out/in-repo.json
           out="$(NO_COLOR=1 COLUMNS=200 ./zig-out/bin/ggccstatus-${{ matrix.target }}${{ matrix.exe }} < product-out/in-repo.json)"
           echo "$out"
           case " $out " in *" ggcc-e2e-branch "*) ;; *) echo "the branch was not read from the test repository"; exit 1 ;; esac
@@ -237,23 +271,52 @@ jobs:
           done
 
       - name: Benchmark against the do-nothing baseline
+        env:
+          # As Claude Code sets it (PLAN.md 2.4), so the whole line is drawn and --expect can
+          # require the branch in every run.
+          COLUMNS: "200"
         run: |
           bash tools/build-spike.sh ${{ matrix.target }}
           ${{ matrix.py }} -I bench/bench.py --fixture product-out/in-repo.json --runs 1000 --cold-runs 10 \
             --candidate empty=zig-out/spike/empty-${{ matrix.target }}${{ matrix.exe }} \
             --candidate ggccstatus=zig-out/bin/ggccstatus-${{ matrix.target }}${{ matrix.exe }} \
-            --volatile ggccstatus ${{ matrix.bench_extra }} \
+            --volatile ggccstatus --expect ggccstatus=ggcc-e2e-branch ${{ matrix.bench_extra }} \
             --out product-out/bench-${{ matrix.target }}.md --json product-out/bench-${{ matrix.target }}.json
           cat product-out/bench-${{ matrix.target }}.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Speed, CPU and size thresholds (PLAN.md 1.1)
-        run: ${{ matrix.py }} -I bench/check.py product-out/bench-${{ matrix.target }}.json --candidate ggccstatus ${{ matrix.check_extra }}
+        run: ${{ matrix.py }} -I bench/check.py product-out/bench-${{ matrix.target }}.json --candidate ggccstatus ${{ matrix.check_extra }} 2>&1 | tee product-out/check.txt
 
       # Also when a gate above failed: that is when the numbers are needed most.
+      - name: Evidence in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Binaries built by this job (sha256)"
+            echo '```'
+            (cd zig-out/bin && sha256sum ggccstatus-x86_64-windows.exe ggccstatus-aarch64-windows.exe \
+              ggccstatus-x86_64-linux ggccstatus-aarch64-linux) || true
+            echo '```'
+            if [ -f product-out/check.txt ]; then
+              echo "### Thresholds (PLAN.md 1.1)"; echo '```'; cat product-out/check.txt; echo '```'
+            fi
+            if [ -f product-out/summary.md ]; then
+              echo "### System-call gates (Linux)"; cat product-out/summary.md
+              echo; echo "<details><summary>System calls per scenario</summary>"; echo; echo '```'
+              for f in product-out/*.syscalls.txt; do echo "== ${f##*/}"; cat "$f"; done
+              echo '```'; echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The evidence that matters is in the job summary and the log, which do not count against
+      # the account's artifact storage. The raw files are a convenience: kept three days, and a
+      # full storage quota does not fail the job.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
+        continue-on-error: true
         with:
           name: product-${{ matrix.target }}
+          retention-days: 3
           path: |
             zig-out/bin/ggccstatus-*
             !zig-out/bin/ggccstatus-testhooks*

@@ -1,0 +1,71 @@
+Excerpt of GitHub Actions run 47454186458 (workflow ci, pull request 8, commit d161ded), taken
+2026-12-06 with 'gh run view 47454186458 --log' because the run's logs expire after 90 days.
+Kept: the job and step outcomes, and the result lines of every test, gate and threshold.
+
+head d161ded4c369a517ad765ece865ff5ef52b3845c created 2026-12-05T00:24:58Z conclusion failure
+job test (ubuntu-24.04, python3): success; failed steps: 
+job spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux): failure; failed steps: Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+job spike (windows-2025, x86_64-windows, .exe, python): failure; failed steps: Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+job product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux...: failure; failed steps: Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+job test (windows-2025, python): success; failed steps: 
+job product (windows-2025, x86_64-windows, .exe, python): failure; failed steps: Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+
+test (ubuntu-24.04, python3) | All 49 tests passed.
+test (ubuntu-24.04, python3) | 76 golden files up to date
+test (ubuntu-24.04, python3) | source check: the real src/ passes and all 37 mutations are caught
+spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux) | empty: launcher exit 0: ggcc-rusage maxrss_kb=0 hwm_kb=20 cpu_us=185 exit=0
+spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux) | spike: launcher exit 0: ggcc-rusage maxrss_kb=0 hwm_kb=92 cpu_us=187 exit=0
+spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux) | ggcc-rusage maxrss_kb=75632 hwm_kb=75632 cpu_us=59931 exit=0
+spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux) | peak with 0 pages touched: 16 KB; with 1000: 4016 KB
+spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux) | ggcc-rusage maxrss_kb=1924 hwm_kb=1420 cpu_us=1449 exit=0
+spike (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux) | ##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts.
+spike (windows-2025, x86_64-windows, .exe, python) | kernel32.dll: ExitProcess, GetStdHandle, ReadFile, WriteFile
+spike (windows-2025, x86_64-windows, .exe, python) | kernel32.dll: ExitProcess, GetStdHandle, ReadFile, WriteFile
+spike (windows-2025, x86_64-windows, .exe, python) | ##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts.
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | all 257 end-to-end checks passed (x86_64-linux)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | all 256 end-to-end checks passed (aarch64-linux, under qemu-aarch64-static)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   source: only src/os.zig names the operating system, through allowlisted calls; nothing else uses std I/O
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   in-repo: 14 system calls, 4 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   subdirectory: 16 system calls, 6 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   linked-worktree: 18 system calls, 6 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   git-dir-env: 13 system calls, 3 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   no-repository: 10 system calls, 2 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   no-git-flag: 7 system calls, 0 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   all-flags: 14 system calls, 4 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   bad-flag: 14 system calls, 4 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   malformed: 7 system calls, 0 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   empty-stdin: 6 system calls, 0 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   oversized: 2039 system calls, 0 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   version: 4 system calls, 0 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   terminal-stdin: 5 system calls, 0 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   nonblocking-stdin: 16 system calls, 4 path lookups
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | linux system-call gates passed for /home/runner/work/ggccstatus/ggccstatus/zig-out/bin/ggccstatus-x86_64-linux (14 scenarios)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | linux gates passed for /home/runner/work/ggccstatus/ggccstatus/zig-out/bin/ggccstatus-x86_64-linux
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | zig-out/bin/ggccstatus-x86_64-windows.exe: 121344 bytes
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | zig-out/bin/ggccstatus-aarch64-windows.exe: 59392 bytes
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | zig-out/bin/ggccstatus-x86_64-linux: 60528 bytes
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | zig-out/bin/ggccstatus-aarch64-linux: 58768 bytes
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   at least 1000 runs per candidate: 1000 runs
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   wrapped median within 2 ms of empty: 1.79 ms vs 1.62 ms (delta +0.17 ms)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   direct median within 0.5 ms of empty: 0.65 ms vs 0.47 ms (delta +0.17 ms)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   CPU time close to the baseline: 0.42 ms vs 0.25 ms (limit 0.55 ms)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   peak memory within 512 KB of empty: 176 KB vs 20 KB (delta +156 KB)
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ok   binary at most 200 KiB: 59 KiB
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | all thresholds met
+product (ubuntu-24.04, x86_64-linux, python3, --rusage-launcher zig-out/spike/rusage-x86_64-linux... | ##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts.
+test (windows-2025, python) | 48 passed; 1 skipped; 0 failed. (the skipped test is the Linux file reader's, as expected on Windows)
+test (windows-2025, python) | 76 golden files up to date
+product (windows-2025, x86_64-windows, .exe, python) | all 207 end-to-end checks passed (x86_64-windows)
+product (windows-2025, x86_64-windows, .exe, python) | kernel32.dll: CloseHandle, CreateFileW, ExitProcess, GetCommandLineW, GetConsoleMode, GetDriveTypeW, GetEnvironmentVariableW, GetFileAttributesW, GetFileType, GetLastError, GetStdHandle, GetSystemTimeAsFil
+product (windows-2025, x86_64-windows, .exe, python) | kernel32.dll: CloseHandle, CreateFileW, ExitProcess, GetCommandLineW, GetConsoleMode, GetDriveTypeW, GetEnvironmentVariableW, GetFileAttributesW, GetFileType, GetLastError, GetStdHandle, GetSystemTimeAsFil
+product (windows-2025, x86_64-windows, .exe, python) | zig-out/bin/ggccstatus-x86_64-windows.exe: 121344 bytes
+product (windows-2025, x86_64-windows, .exe, python) | zig-out/bin/ggccstatus-aarch64-windows.exe: 59392 bytes
+product (windows-2025, x86_64-windows, .exe, python) | zig-out/bin/ggccstatus-x86_64-linux: 60528 bytes
+product (windows-2025, x86_64-windows, .exe, python) | zig-out/bin/ggccstatus-aarch64-linux: 58768 bytes
+product (windows-2025, x86_64-windows, .exe, python) | ok   at least 1000 runs per candidate: 1000 runs
+product (windows-2025, x86_64-windows, .exe, python) | ok   wrapped median within 2 ms of empty: 48.44 ms vs 47.99 ms (delta +0.44 ms)
+product (windows-2025, x86_64-windows, .exe, python) | ok   direct median within 2 ms of empty: 4.91 ms vs 4.65 ms (delta +0.27 ms)
+product (windows-2025, x86_64-windows, .exe, python) | ok   CPU cycles close to the baseline: 7.2 M vs 6.5 M (limit 8.0 M)
+product (windows-2025, x86_64-windows, .exe, python) | ok   binary at most 200 KiB: 118 KiB
+product (windows-2025, x86_64-windows, .exe, python) | all thresholds met
+product (windows-2025, x86_64-windows, .exe, python) | ##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts.
