@@ -516,12 +516,13 @@ pub const Fs = struct {
             const r = rc(linux.read(fd, buf.ptr, buf.len));
             if (r == -EINTR) continue;
             if (r < 0) return .other;
-            const n: usize = @intCast(r);
-            // One read is enough for a local file this small. A short read of a file that claims
-            // to be larger (some network or FUSE file systems) would cut a branch name: refuse it.
-            if (n < buf.len and n != st.size) return .other;
-            return .{ .ok = n };
+            return fileRead(@intCast(r), buf.len, st.size);
         }
+    }
+
+    fn fileRead(n: usize, buf_len: usize, size: u64) git.ReadResult {
+        if (n < buf_len and n != size) return .other;
+        return .{ .ok = n };
     }
 };
 
@@ -604,6 +605,25 @@ const LinuxScratch = struct {
         _ = linux.unlinkat(linux.AT.FDCWD, @ptrCast(&self.dir), linux.AT.REMOVEDIR);
     }
 };
+
+test "a short read of a larger file is refused, not returned as a cut prefix" {
+    try testing.expectEqual(git.ReadResult{ .ok = 4 }, Fs.fileRead(4, 4, 20));
+    try testing.expectEqual(git.ReadResult{ .ok = 0 }, Fs.fileRead(0, 8, 0));
+    try testing.expectEqual(git.ReadResult{ .ok = 8 }, Fs.fileRead(8, 8, 8));
+    try testing.expectEqual(git.ReadResult.other, Fs.fileRead(3, 10, 10));
+    try testing.expectEqual(git.ReadResult.other, Fs.fileRead(0, 8, 5));
+}
+
+test "readLinux returns fileRead instead of a raw byte count" {
+    const src = @embedFile("os.zig");
+    const start = std.mem.indexOf(u8, src, "fn readLinux(") orelse return error.TestUnexpectedResult;
+    const end = std.mem.indexOfPos(u8, src, start, "\n    fn fileRead(") orelse return error.TestUnexpectedResult;
+    const body = src[start..end];
+    if (std.mem.indexOf(u8, body, "return fileRead(") == null or std.mem.indexOf(u8, body, "return .{ .ok") != null) {
+        std.debug.print("readLinux must return fileRead(...). A raw return of .ok is the pre-88e88bb bug: a short read of a larger file was returned as a cut prefix.\n", .{});
+        return error.TestUnexpectedResult;
+    }
+}
 
 test "Linux file reader: kinds of path, ownership and size limits" {
     if (is_windows) return error.SkipZigTest;
