@@ -2,9 +2,7 @@
 
 A status line for [Claude Code](https://code.claude.com/docs/en/statusline) that costs as close to nothing as a separate process can.
 
-```
-ctx ▍░░░░░░░ 5%  5h █████▌░░ 68% ▲+1% 1h38m  7d █▎░░░░░░ 15% ▲+1% 6d0h  Fable 5.2 medium  ~\source\ggccstatus  main +321 -50  54m  v2.1.336
-```
+![Example status line: context 39%, 5-hour usage 62% with pace +14% and 2h36m to reset, weekly usage 41% with pace -15% and 3d2h to reset, model Fable 5.2 medium, directory ~\source\ggccstatus, branch main, +321 -50 lines, 54m session, version 2.1.336](docs/statusline.svg)
 
 It shows how full the context window is, how much of the 5-hour and weekly limits is used and when each resets, a pace marker for each window (`▲+14%` when usage is running ahead of an even burn, `▼-15%` when it is behind), the model and effort level, the working directory, the git branch, lines changed, session time and the Claude Code version.
 
@@ -115,7 +113,7 @@ bash tools/test.sh                  # unit, golden and mutation tests
 python3 -I tools/e2e.py             # end-to-end tests of the built binary (python on Windows)
 ```
 
-The result is `zig-out/bin/ggccstatus-<target>[.exe]`. To install a Linux build: `install -D -m 755 zig-out/bin/ggccstatus-x86_64-linux ~/.local/bin/ggccstatus` (or `-aarch64-linux`).
+The result is `zig-out/bin/ggccstatus-<target>[.exe]`. The example image at the top of this page is made from the built binary's own output by `python3 -I tools/readme-image.py` (python on Windows); CI fails if it is stale (`--check`). Keep the image's alt text above in step by hand. To install a Linux build: `install -D -m 755 zig-out/bin/ggccstatus-x86_64-linux ~/.local/bin/ggccstatus` (or `-aarch64-linux`).
 
 On Linux there is more:
 

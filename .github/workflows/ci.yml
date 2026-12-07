@@ -224,6 +224,9 @@ jobs:
       - name: Build ggccstatus for every target
         run: bash tools/build.sh x86_64-windows aarch64-windows x86_64-linux aarch64-linux
 
+      - name: README image is current
+        run: ${{ matrix.py }} -I tools/readme-image.py --check zig-out/bin/ggccstatus-${{ matrix.target }}${{ matrix.exe }}
+
       - name: End-to-end tests
         env:
           GGCC_E2E_SUDO: ${{ runner.os == 'Linux' && '1' || '0' }}
