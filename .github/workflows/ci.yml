@@ -183,6 +183,9 @@ jobs:
       - name: The release download check refuses every altered release (offline, fake gh)
         run: bash tools/test-release-fetch.sh
 
+      - name: The syscall allowlist has one source
+        run: ${{ matrix.py }} -I tools/test-allowlist.py
+
   product:
     strategy:
       fail-fast: false
