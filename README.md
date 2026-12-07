@@ -2,7 +2,7 @@
 
 A status line for [Claude Code](https://code.claude.com/docs/en/statusline) that costs as close to nothing as a separate process can.
 
-![Example status line: context 39%, 5-hour usage 62% with pace +14% and 2h36m to reset, weekly usage 41% with pace -15% and 3d2h to reset, model Fable 5.2 medium, directory ~\source\ggccstatus, branch main, +321 -50 lines, 54m session, version 2.1.336](docs/statusline.svg)
+![Example status line: context 39%, 5-hour usage 62% with pace +14% and 2h36m to reset, weekly usage 41% with pace -15% and 3d2h to reset, model Fable 5.2 medium, directory ~\source\ggccstatus, branch main, +321 -50 lines, 54m session](docs/statusline.svg)
 
 It shows how full the context window is, how much of the 5-hour and weekly limits is used and when each resets, a pace marker for each window (`▲+14%` when usage is running ahead of an even burn, `▼-15%` when it is behind), the model and effort level, the working directory, the git branch, lines changed, session time and the Claude Code version.
 

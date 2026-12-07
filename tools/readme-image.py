@@ -29,12 +29,14 @@ ARGS = [a for a in sys.argv[1:] if a != "--check"]
 CHECK = "--check" in sys.argv[1:]
 EXE = ARGS[0] if ARGS else os.path.join(
     ROOT, "zig-out", "bin", f"ggccstatus-{ARCH}-windows.exe" if os.name == "nt" else f"ggccstatus-{ARCH}-linux")
+# Every segment but the Claude Code version, which would date the image.
+SEGMENTS = "--segments=ctx+5h+7d+model+effort+profile+cwd+branch+lines+elapsed"
 OUT = os.path.join(ROOT, "docs", "statusline.svg")
 EXPECTED = (
     "ctx ███▏░░░░ 39%  "
     "5h █████░░░ 62% ▲+14% 2h36m  "
     "7d ███▎░░░░ 41% ▼-15% 3d2h  "
-    "Fable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336"
+    "Fable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m"
 )
 
 CW, LH, FS, PAD = 8.4, 22, 14, 14          # cell width, line height, font size, padding (px)
@@ -69,7 +71,7 @@ def render():
     for k in ("NO_COLOR", "CLAUDE_CONFIG_DIR", "GIT_DIR", "GIT_CEILING_DIRECTORIES"):
         env.pop(k, None)
     try:
-        r = subprocess.run([EXE, "--color=true", "--no-git"], input=json.dumps(payload()).encode(),
+        r = subprocess.run([EXE, "--color=true", "--no-git", SEGMENTS], input=json.dumps(payload()).encode(),
                            capture_output=True, env=env, check=True, timeout=30)
     except subprocess.CalledProcessError as e:
         sys.exit(f"{EXE} exited {e.returncode}: {e.stderr.decode(errors='replace')}")
