@@ -53,7 +53,8 @@ const busy =
     \\"rate_limits":{"five_hour":{"used_percentage":91,"resets_at":1796350000},"seven_day":{"used_percentage":64,"resets_at":1796700000}}}
 ;
 
-/// Light usage: green percentages and a pace marker in the yellow range (26% used, 20% elapsed).
+/// Light usage: green percentages, a 5h pace marker in the yellow range (26% used, 20% elapsed)
+/// and a green 7d marker behind an even burn (12% used, 13% elapsed: -1).
 const calm =
     \\{"cwd":"/home/user/src/app","version":"2.1.336","model":{"display_name":"Fable 5.2"},
     \\"context_window":{"used_percentage":31},

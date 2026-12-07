@@ -410,13 +410,18 @@ fn segUsage(c: *const Ctx, w: *Buf, first: *bool, level: u8, which: Seg, label: 
         const rem_clamped = if (remaining > window) window else remaining;
         const elapsed_pct: i64 = @divTrunc((window - rem_clamped) * 100 + @divTrunc(window, 2), window);
         const pace: i64 = @as(i64, pct) - elapsed_pct;
-        if (pace >= 5) {
-            w.put(" ");
-            c.on(w, if (pace >= 20) .red else .yellow);
-            w.put(if (c.opt.ascii) "^" else "\u{25B2}");
+        // Always shown: ▲+N% at or ahead of an even burn, ▼-N% behind it (headroom).
+        w.put(" ");
+        c.on(w, if (pace >= 20) .red else if (pace >= 5) .yellow else if (pace < 0) .green else .dim);
+        if (pace >= 0) {
+            w.put(if (c.opt.ascii) "^+" else "\u{25B2}+");
             w.putInt(@intCast(pace));
-            c.off(w);
+        } else {
+            w.put(if (c.opt.ascii) "v-" else "\u{25BC}-");
+            w.putInt(@intCast(-pace));
         }
+        w.put("%");
+        c.off(w);
     }
     if (level < 10) {
         w.put(" ");
@@ -755,7 +760,7 @@ test "steady state, wide, no colour" {
     var buf: [out_cap]u8 = undefined;
     const out = renderTest(steady, .{}, plain_env, &buf);
     try testing.expectEqualStrings(
-        "ctx \u{2588}\u{2588}\u{2588}\u{258F}\u{2591}\u{2591}\u{2591}\u{2591} 39%  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62% \u{25B2}14 2h36m  7d \u{2588}\u{2588}\u{2588}\u{258E}\u{2591}\u{2591}\u{2591}\u{2591} 41% 3d2h  Fable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336\n",
+        "ctx \u{2588}\u{2588}\u{2588}\u{258F}\u{2591}\u{2591}\u{2591}\u{2591} 39%  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62% \u{25B2}+14% 2h36m  7d \u{2588}\u{2588}\u{2588}\u{258E}\u{2591}\u{2591}\u{2591}\u{2591} 41% \u{25BC}-15% 3d2h  Fable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336\n",
         out,
     );
 }
@@ -804,8 +809,8 @@ test "countdown and pace are omitted for missing, past or implausible reset time
     try testing.expectEqualStrings("ctx \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} \u{2013}  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62%\n", renderTest(base ++ "null}}}", .{}, env, &buf));
     try testing.expectEqualStrings("ctx \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} \u{2013}  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62%\n", renderTest(base ++ "999999999}}}", .{}, env, &buf));
     try testing.expectEqualStrings("ctx \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} \u{2013}  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62%\n", renderTest(base ++ "1000090000}}}", .{}, env, &buf));
-    // Under a minute left: pace 62 - 100 is negative, countdown shows <1m.
-    try testing.expectEqualStrings("ctx \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} \u{2013}  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62% <1m\n", renderTest(base ++ "1000000030}}}", .{}, env, &buf));
+    // Under a minute left: pace 62 - 100 is 38 behind, countdown shows <1m.
+    try testing.expectEqualStrings("ctx \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} \u{2013}  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62% \u{25BC}-38% <1m\n", renderTest(base ++ "1000000030}}}", .{}, env, &buf));
 }
 
 test "control characters and escape sequences are stripped from echoed text" {
@@ -881,15 +886,38 @@ test "colour output: every coloured run is closed" {
 test "ascii mode, two lines, segment selection, bar width" {
     var buf: [out_cap]u8 = undefined;
     try testing.expectEqualStrings(
-        "ctx ###----- 39%  5h #####--- 62% ^14 2h36m  7d ###----- 41% 3d2h  Fable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336\n",
+        "ctx ###----- 39%  5h #####--- 62% ^+14% 2h36m  7d ###----- 41% v-15% 3d2h  Fable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336\n",
         renderTest(steady, .{ .ascii = true }, plain_env, &buf),
     );
     try testing.expectEqualStrings(
-        "ctx \u{2588}\u{2588}\u{2588}\u{258F}\u{2591}\u{2591}\u{2591}\u{2591} 39%  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62% \u{25B2}14 2h36m  7d \u{2588}\u{2588}\u{2588}\u{258E}\u{2591}\u{2591}\u{2591}\u{2591} 41% 3d2h\nFable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336\n",
+        "ctx \u{2588}\u{2588}\u{2588}\u{258F}\u{2591}\u{2591}\u{2591}\u{2591} 39%  5h \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591} 62% \u{25B2}+14% 2h36m  7d \u{2588}\u{2588}\u{2588}\u{258E}\u{2591}\u{2591}\u{2591}\u{2591} 41% \u{25BC}-15% 3d2h\nFable 5.2 medium  ~\\source\\ggccstatus  main +321 -50  54m  v2.1.336\n",
         renderTest(steady, .{ .lines = 2 }, plain_env, &buf),
     );
     const only = (@as(u16, 1) << @intFromEnum(Seg.ctx)) | (@as(u16, 1) << @intFromEnum(Seg.model));
     try testing.expectEqualStrings("ctx 39%  Fable 5.2\n", renderTest(steady, .{ .segments = only, .bar = 0 }, plain_env, &buf));
+}
+
+test "pace sign, arrow and colour at even burn and either side" {
+    var buf: [out_cap]u8 = undefined;
+    // Five-hour window with 9000 s left: 50% elapsed. Only the 5h segment is selected.
+    const base = "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":";
+    const tail = ",\"resets_at\":1000009000}}}";
+    const env = Env{ .now = 1000000000, .columns = 200, .no_color = true, .windows = false };
+    const five = @as(u16, 1) << @intFromEnum(Seg.five);
+    const ascii = Options{ .ascii = true, .bar = 0, .segments = five };
+    try testing.expectEqualStrings("5h 50% ^+0% 2h30m\n", renderTest(base ++ "50" ++ tail, ascii, env, &buf));
+    try testing.expectEqualStrings("5h 49% v-1% 2h30m\n", renderTest(base ++ "49" ++ tail, ascii, env, &buf));
+    try testing.expectEqualStrings("5h 100% ^+50% 2h30m\n", renderTest(base ++ "100" ++ tail, ascii, env, &buf));
+    try testing.expectEqualStrings("5h 0% v-50% 2h30m\n", renderTest(base ++ "0" ++ tail, ascii, env, &buf));
+    try testing.expectEqualStrings("5h 50% \u{25B2}+0% 2h30m\n", renderTest(base ++ "50" ++ tail, .{ .bar = 0, .segments = five }, env, &buf));
+    try testing.expectEqualStrings("5h 49% \u{25BC}-1% 2h30m\n", renderTest(base ++ "49" ++ tail, .{ .bar = 0, .segments = five }, env, &buf));
+    // Colour on each side of the sign boundary and at the 4/5 step: dim at +0 and +4, green at -1.
+    var col = env;
+    col.no_color = false;
+    const c16 = Options{ .color = .c16, .bar = 0, .segments = five };
+    try testing.expect(std.mem.indexOf(u8, renderTest(base ++ "50" ++ tail, c16, col, &buf), "\x1b[2m\u{25B2}+0%\x1b[0m") != null);
+    try testing.expect(std.mem.indexOf(u8, renderTest(base ++ "54" ++ tail, c16, col, &buf), "\x1b[2m\u{25B2}+4%\x1b[0m") != null);
+    try testing.expect(std.mem.indexOf(u8, renderTest(base ++ "49" ++ tail, c16, col, &buf), "\x1b[32m\u{25BC}-1%\x1b[0m") != null);
 }
 
 test "cwd shortening and home matching" {

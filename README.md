@@ -3,10 +3,10 @@
 A status line for [Claude Code](https://code.claude.com/docs/en/statusline) that costs as close to nothing as a separate process can.
 
 ```
-ctx ▍░░░░░░░ 5%  5h █████▌░░ 68% 1h38m  7d █▎░░░░░░ 15% 6d0h  Fable 5.2 medium  ~\source\ggccstatus  main +321 -50  54m  v2.1.336
+ctx ▍░░░░░░░ 5%  5h █████▌░░ 68% ▲+1% 1h38m  7d █▎░░░░░░ 15% ▲+1% 6d0h  Fable 5.2 medium  ~\source\ggccstatus  main +321 -50  54m  v2.1.336
 ```
 
-It shows how full the context window is, how much of the 5-hour and weekly limits is used and when each resets, a pace marker (`▲14`) when usage is running ahead of an even burn, the model and effort level, the working directory, the git branch, lines changed, session time and the Claude Code version.
+It shows how full the context window is, how much of the 5-hour and weekly limits is used and when each resets, a pace marker for each window (`▲+14%` when usage is running ahead of an even burn, `▼-15%` when it is behind), the model and effort level, the working directory, the git branch, lines changed, session time and the Claude Code version.
 
 ## What it does not do
 
@@ -38,7 +38,7 @@ The full numbers and method are in `PLAN.md` sections 2.5 to 2.9; `bash tools/be
 
 ## Install
 
-1. Download the binary for your platform from the release page, or build it yourself (below). On Linux, version 1.0.1 fixes two bugs in 1.0.0 (see Changes); if the release page does not have it yet, build from source. On Windows the two versions behave the same. The release files are `ggccstatus-x86_64-windows.exe`, `ggccstatus-aarch64-windows.exe`, `ggccstatus-x86_64-linux`, `ggccstatus-aarch64-linux` and `SHA256SUMS`. To check a download: `sha256sum -c --ignore-missing SHA256SUMS`. The checksum file comes from the same page as the binaries, so it detects a damaged download, not a tampered release.
+1. Download the binary for your platform from the release page, or build it yourself (below). Version 1.1.0 changes the pace marker, and on Linux it also fixes two bugs in 1.0.0 (see Changes); if the release page does not have it yet, build from source. The release files are `ggccstatus-x86_64-windows.exe`, `ggccstatus-aarch64-windows.exe`, `ggccstatus-x86_64-linux`, `ggccstatus-aarch64-linux` and `SHA256SUMS`. To check a download: `sha256sum -c --ignore-missing SHA256SUMS`. The checksum file comes from the same page as the binaries, so it detects a damaged download, not a tampered release.
 2. Copy it to a path without spaces under a short name, for example `~/.local/bin/ggccstatus` or `C:/Users/you/.local/bin/ggccstatus.exe`. On Linux, make it executable: `chmod +x ~/.local/bin/ggccstatus`.
 3. Make a copy of `~/.claude/settings.json` (for going back), then add this to it:
 
@@ -91,7 +91,7 @@ Flag values use only letters, digits and `_ . + -`, so the same command works th
 
 - `ctx` is how close the conversation is to auto-compaction. `–` means Claude Code has not reported it yet (the first second of a session).
 - `5h` and `7d` are the subscription limits. They are missing for the first second of a session, after a window resets until the next reply, and always for API-key accounts, because Claude Code does not send them then.
-- `▲14` means usage is 14 points ahead of an even burn through the window. It is yellow from 5 and red from 20.
+- `▲+14%` after a percentage means usage is 14 points ahead of an even burn through that window: from `▲+1%` up, at this rate the limit runs out before it resets. It is dim from 0 to 4, yellow from 5 and red from 20. `▼-15%` means 15 points behind an even burn, which is headroom; it is green. With `--ascii` the arrows are `^` and `v`. The marker is shown whenever the window has a plausible reset time, except on a terminal too narrow for it.
 - Percentages are green below 50, yellow from 50 and red from 80.
 - On a narrow terminal, segments are dropped in a fixed order; the three percentages are kept down to 15 columns, and below that the line is cut.
 - `!json` means stdin was not usable JSON, `!flag` an unknown or invalid flag, `!panic` an internal error. The program exits 0 in all of these cases so that the line is never blanked; only a signal can end it otherwise (on Linux, SIGPIPE when whatever reads its output has already gone, when nothing would be shown anyway).
@@ -135,7 +135,8 @@ Put back the copy of `settings.json` made when installing, or change `statusLine
 
 ## Changes
 
-- **1.0.1** (not yet released): two Linux fixes; Windows behaves as in 1.0.0, and no flag or output changed.
+- **1.1.0** (not yet released): the pace marker is shown on both windows whenever the reset time is plausible and the line has room, signed and with a unit: `▲+14%` ahead of an even burn (dim below 5, yellow from 5, red from 20), `▼-15%` behind it (green). In 1.0.x it was `▲14`, shown only from 5 points ahead. The marker is wider, so on a narrow terminal other segments are dropped a little sooner. It also contains the 1.0.1 changes below.
+- **1.0.1** (not released on its own; part of 1.1.0): two Linux fixes; Windows behaves as in 1.0.0, and no flag or output changed.
   - When Claude Code, or whatever runs the program, passes a non-blocking stdin, the program now waits for the input instead of treating the empty first read as the end, which in 1.0.0 showed `!json`.
   - The git reader refuses a short read of `.git` or `HEAD` that claims to be larger than what was read (which a network or FUSE file system could produce; no local one does): no branch is shown instead of a cut one.
 

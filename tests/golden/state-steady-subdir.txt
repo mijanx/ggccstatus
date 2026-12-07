@@ -1,1 +1,1 @@
-ctx █░░░░░░░ 12%  5h ▌░░░░░░░ 7% 3h53m  7d ▍░░░░░░░ 5% 6d2h  Fable 5.2 medium  ~\source\ggccstatus\fixtures\raw  main +321 -50  54m  v2.1.336
+ctx █░░░░░░░ 12%  5h ▌░░░░░░░ 7% ▼-15% 3h53m  7d ▍░░░░░░░ 5% ▼-8% 6d2h  Fable 5.2 medium  ~\source\ggccstatus\fixtures\raw  main +321 -50  54m  v2.1.336

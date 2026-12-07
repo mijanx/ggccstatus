@@ -1,1 +1,1 @@
-ctx ░░░░░░░░ –  5h ▋░░░░░░░ 8% 3h53m  7d ▍░░░░░░░ 5% 6d2h  Fable 5.2 medium  ~\source\ggccstatus  main  <1m  v2.1.336
+ctx ░░░░░░░░ –  5h ▋░░░░░░░ 8% ▼-14% 3h53m  7d ▍░░░░░░░ 5% ▼-8% 6d2h  Fable 5.2 medium  ~\source\ggccstatus  main  <1m  v2.1.336
