@@ -1,21 +1,20 @@
-"""Gate a bench.py JSON result against the thresholds in PLAN.md section 1.1.
+"""Gate a bench.py JSON result against bench/limits.py (PLAN.md section 1.1).
 
   python -I bench/check.py result.json --candidate ggccstatus [--baseline empty] [--beats previous]
-                           [--max-delta-ms 2] [--max-direct-delta-ms N] [--max-size-kb 200] [--min-runs 1000]
+                           [--max-delta-ms N] [--max-direct-delta-ms N] [--max-size-kb N] [--min-runs N]
                            [--max-peak-delta-kb N]
 
 Checks, for `--candidate` against `--baseline` (the do-nothing executable):
-  - wrapped median within --max-delta-ms of the baseline's
+  - wrapped median within --max-delta-ms of the baseline's (default: limits.MAX_DELTA_MS)
   - direct median within --max-direct-delta-ms of the baseline's (default: the same as --max-delta-ms)
-  - CPU no more than a fixed margin above the baseline's: 1.5 M cycles on Windows, 0.3 ms of CPU
-    time on Linux. Run-to-run noise on CI is about 0.2 M cycles and 0.04 ms. A child process's
-    CPU is not counted by either measure; process creation is ruled out by the import gate on
-    Windows and the system-call allowlist on Linux instead.
-  - binary size at most --max-size-kb (KiB)
+  - CPU no more than limits.CPU_CYCLE_MARGIN cycles on Windows, or limits.CPU_TIME_MARGIN_US
+    microseconds on Linux, above the baseline. A child process's CPU is not counted; process
+    creation is ruled out by the import gate on Windows and the system-call allowlist on Linux.
+  - binary size at most --max-size-kb (default: limits.MAX_SIZE_BYTES, in KiB)
   - with --max-peak-delta-kb, peak memory no more than that many KB above the baseline's. Meant for
     Linux results taken with the rusage launcher's --hwm mode, which are exact to the page; the
     check fails if either peak is missing or zero, since zero means it was not measured
-  - the result comes from at least --min-runs runs per candidate
+  - the result comes from at least --min-runs runs per candidate (default: limits.MIN_RUNS)
 With `--beats NAME` it also requires the candidate to be strictly better than NAME on wrapped
 median, direct median, CPU (cycles where present, else CPU time) and peak memory.
 Prints one line per check and exits 1 if any fails.
@@ -23,6 +22,11 @@ Prints one line per check and exits 1 if any fails.
 import argparse
 import json
 import sys
+from pathlib import Path
+
+# python -I does not put the script directory on sys.path. The thresholds live beside this file.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import limits
 
 
 def med(entry, key):
@@ -36,10 +40,10 @@ def main():
     ap.add_argument("--candidate", required=True)
     ap.add_argument("--baseline", default="empty")
     ap.add_argument("--beats")
-    ap.add_argument("--max-delta-ms", type=float, default=2.0)
+    ap.add_argument("--max-delta-ms", type=float, default=limits.MAX_DELTA_MS)
     ap.add_argument("--max-direct-delta-ms", type=float)
-    ap.add_argument("--max-size-kb", type=float, default=200.0)
-    ap.add_argument("--min-runs", type=int, default=1000)
+    ap.add_argument("--max-size-kb", type=float, default=limits.MAX_SIZE_BYTES / 1024)
+    ap.add_argument("--min-runs", type=int, default=limits.MIN_RUNS)
     ap.add_argument("--max-peak-delta-kb", type=float)
     args = ap.parse_args()
     if args.candidate == args.baseline:
@@ -72,7 +76,7 @@ def main():
 
     # CPU: a fixed margin over the do-nothing baseline, several times the run-to-run noise.
     if med(c, "cpu_cycles") is not None and med(b, "cpu_cycles") is not None:
-        limit = med(b, "cpu_cycles") + 1.5e6
+        limit = med(b, "cpu_cycles") + limits.CPU_CYCLE_MARGIN
         check("CPU cycles close to the baseline", med(c, "cpu_cycles") <= limit,
               f"{med(c, 'cpu_cycles') / 1e6:.1f} M vs {med(b, 'cpu_cycles') / 1e6:.1f} M (limit {limit / 1e6:.1f} M)")
     elif on_windows:
@@ -80,7 +84,7 @@ def main():
         # back to it would make this check meaningless.
         check("CPU cycles were measured", False, "missing on a Windows result")
     elif med(c, "cpu_us") is not None and med(b, "cpu_us") is not None:
-        limit = med(b, "cpu_us") + 300
+        limit = med(b, "cpu_us") + limits.CPU_TIME_MARGIN_US
         check("CPU time close to the baseline", med(c, "cpu_us") <= limit,
               f"{med(c, 'cpu_us') / 1000:.2f} ms vs {med(b, 'cpu_us') / 1000:.2f} ms (limit {limit / 1000:.2f} ms)")
     else:

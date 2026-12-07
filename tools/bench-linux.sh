@@ -1,7 +1,7 @@
 #!/bin/bash
 # Benchmark and gate the Linux build on this machine, the way CI does on its runner (PLAN.md 1.1,
 # 2.8 and 2.9). Builds the host binary and the do-nothing baseline, times both through /bin/sh and
-# directly, reads their CPU time and exact peak memory, applies the CI thresholds and runs the
+# directly, reads their CPU time and exact peak memory, applies bench/limits.py and runs the
 # system-call gates.
 #
 #   tools/bench-linux.sh [output prefix]      default: bench/results/raw/linux-<date>-<time>
@@ -107,8 +107,15 @@ for spec in "in-repo:$work/in-repo.json:$branch" "no-repo-deep:$work/no-repo-dee
     --volatile ggccstatus --expect "ggccstatus=$expect" "${extra[@]}" \
     --rusage-launcher "zig-out/spike/rusage-$target" \
     --out "$out.md" --json "$out.json"
-  # The same thresholds as the CI product job on Linux.
-  python3 -I bench/check.py "$out.json" --candidate ggccstatus --max-direct-delta-ms 0.5 --max-peak-delta-kb 512 \
+  # The same thresholds the CI product job reads from bench/limits.py.
+  # Assigned first so a failing limits.py stops the script: read alone would leave gate empty and
+  # drop the Linux gates.
+  gate_args="$(python3 -I bench/limits.py --linux-check-args)"
+  read -r -a gate <<< "$gate_args"
+  if [ "${#gate[@]}" -ne 4 ] || [ "${gate[0]}" != "--max-direct-delta-ms" ] || [ "${gate[2]}" != "--max-peak-delta-kb" ]; then
+    echo "bench/limits.py --linux-check-args gave no usable Linux flags: '$gate_args'" >&2; exit 1
+  fi
+  python3 -I bench/check.py "$out.json" --candidate ggccstatus "${gate[@]}" \
     | tee "$out-check.txt" || status=1
 done
 echo "load average after: $(cut -d' ' -f1-3 /proc/loadavg)" >> "$prefix-host.txt"

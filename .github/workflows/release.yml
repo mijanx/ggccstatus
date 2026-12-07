@@ -114,11 +114,13 @@ jobs:
 
       - name: Size budget for every target
         run: |
+          limit="$(python3 -I bench/limits.py --size-bytes)"
+          case "$limit" in ''|*[!0-9]*) echo "bench/limits.py --size-bytes gave '$limit'" >&2; exit 1;; esac
           for f in zig-out/bin/ggccstatus-x86_64-windows.exe zig-out/bin/ggccstatus-aarch64-windows.exe \
                    zig-out/bin/ggccstatus-x86_64-linux zig-out/bin/ggccstatus-aarch64-linux; do
             size="$(wc -c < "$f")"
-            echo "$f: $size bytes"
-            if [ "$size" -gt 204800 ]; then echo "$f is over the 200 KiB budget"; exit 1; fi
+            echo "$f: $size bytes (budget $limit)"
+            if [ "$size" -gt "$limit" ]; then echo "$f is over the size budget in bench/limits.py"; exit 1; fi
           done
 
       - name: Collect the release files and checksums

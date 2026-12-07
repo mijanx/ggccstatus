@@ -183,6 +183,9 @@ jobs:
       - name: The release download check refuses every altered release (offline, fake gh)
         run: bash tools/test-release-fetch.sh
 
+      - name: Acceptance thresholds have one source
+        run: ${{ matrix.py }} -I tools/test-limits.py
+
       - name: The syscall allowlist has one source
         run: ${{ matrix.py }} -I tools/test-allowlist.py
 
@@ -196,15 +199,11 @@ jobs:
             exe: ""
             py: python3
             bench_extra: "--rusage-launcher zig-out/spike/rusage-x86_64-linux"
-            # On Linux a whole run takes about a millisecond, so 2 ms alone would let it triple.
-            # Peak memory is exact there (the launcher's --hwm mode), so it is gated too.
-            check_extra: "--max-direct-delta-ms 0.5 --max-peak-delta-kb 512"
           - os: windows-2025
             target: x86_64-windows
             exe: ".exe"
             py: python
             bench_extra: ""
-            check_extra: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -269,11 +268,13 @@ jobs:
 
       - name: Size budget for every target
         run: |
+          limit="$(${{ matrix.py }} -I bench/limits.py --size-bytes)"
+          case "$limit" in ''|*[!0-9]*) echo "bench/limits.py --size-bytes gave '$limit'" >&2; exit 1;; esac
           for f in zig-out/bin/ggccstatus-x86_64-windows.exe zig-out/bin/ggccstatus-aarch64-windows.exe \
                    zig-out/bin/ggccstatus-x86_64-linux zig-out/bin/ggccstatus-aarch64-linux; do
             size="$(wc -c < "$f")"
-            echo "$f: $size bytes"
-            if [ "$size" -gt 204800 ]; then echo "$f is over the 200 KiB budget"; exit 1; fi
+            echo "$f: $size bytes (budget $limit)"
+            if [ "$size" -gt "$limit" ]; then echo "$f is over the size budget in bench/limits.py"; exit 1; fi
           done
 
       - name: Benchmark against the do-nothing baseline
@@ -290,8 +291,20 @@ jobs:
             --out product-out/bench-${{ matrix.target }}.md --json product-out/bench-${{ matrix.target }}.json
           cat product-out/bench-${{ matrix.target }}.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Speed, CPU and size thresholds (PLAN.md 1.1)
-        run: ${{ matrix.py }} -I bench/check.py product-out/bench-${{ matrix.target }}.json --candidate ggccstatus ${{ matrix.check_extra }} 2>&1 | tee product-out/check.txt
+      - name: Speed, CPU and size thresholds (bench/limits.py)
+        run: |
+          extra=()
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # Linux direct time and peak memory. The wrapped allowance is the default in bench/limits.py.
+            # Assigned first so a failing limits.py stops the step: read alone would leave extra empty
+            # and drop the Linux gates.
+            args="$(${{ matrix.py }} -I bench/limits.py --linux-check-args)"
+            read -r -a extra <<< "$args"
+            if [ "${#extra[@]}" -ne 4 ] || [ "${extra[0]}" != "--max-direct-delta-ms" ] || [ "${extra[2]}" != "--max-peak-delta-kb" ]; then
+              echo "bench/limits.py --linux-check-args gave no usable Linux flags: '$args'" >&2; exit 1
+            fi
+          fi
+          ${{ matrix.py }} -I bench/check.py product-out/bench-${{ matrix.target }}.json --candidate ggccstatus "${extra[@]}" 2>&1 | tee product-out/check.txt
 
       # Also when a gate above failed: that is when the numbers are needed most.
       - name: Evidence in the job summary
