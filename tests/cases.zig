@@ -1,4 +1,4 @@
-//! Golden cases: one per display state in PLAN.md 6.4, plus layout, colour and width variants.
+//! Golden cases: one per display state, plus layout, colour and width variants.
 //! Expected output lives in tests/golden/<name>.txt and is regenerated with tools/golden.py.
 const std = @import("std");
 const scan = @import("../src/scan.zig");
@@ -81,7 +81,7 @@ const busy_at_root =
 ;
 
 pub const cases = [_]Case{
-    // --- states from PLAN.md 6.4 ---
+    // --- display states ---
     .{ .name = "state-session-start", .input = f03, .env = win_git },
     .{ .name = "state-session-start-not-in-git-repo", .input = f03, .env = win },
     .{ .name = "state-session-start-worktree", .input = f09, .env = withBranch(win, "feature/example-topic") },
@@ -144,7 +144,7 @@ pub const cases = [_]Case{
     .{ .name = "reset-just-beyond-window", .input = thresholds(10, 10, 18030, 604860), .env = lin },
     .{ .name = "reset-too-far-beyond-window", .input = thresholds(10, 10, 18061, 604861), .env = lin },
 
-    // --- field fallbacks (6.1) ---
+    // --- field fallbacks ---
     .{
         .name = "fallback-model-id-and-workspace-dir",
         .input = "{\"model\":{\"id\":\"claude-fable-5-2\"},\"workspace\":{\"current_dir\":\"/home/user/src/app\"},\"context_window\":{\"used_percentage\":5}}",

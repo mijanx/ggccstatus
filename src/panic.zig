@@ -1,4 +1,4 @@
-//! Panic namespace for the compiler's safety checks (PLAN.md rule 6): any failed check still
+//! Panic namespace for the compiler's safety checks: any failed check still
 //! prints one line and exits 0, because a non-zero exit would blank the status line.
 //! Modelled on std/debug/simple_panic.zig; it deliberately formats nothing.
 const os = @import("os.zig");

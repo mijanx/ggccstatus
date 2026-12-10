@@ -32,11 +32,11 @@ On Linux (Ubuntu 26.04 on an AMD Ryzen AI Max+ 395, through `/bin/sh`, 1000 inte
 | An executable that does nothing | 0.40 ms | 0.10 ms | 0.07 ms | 20 KB | 2 KB |
 | ggccstatus | 0.46 ms | 0.14 ms | 0.11 ms | 172 KB | 59 KB |
 
-The full numbers and method are in `PLAN.md` sections 2.5 to 2.9; `bash tools/bench-linux.sh` repeats the Linux measurement on your machine.
+The full numbers are in `bench/results/` and the method in `bench/bench.py`; `bash tools/bench-linux.sh` repeats the Linux measurement on your machine.
 
 ## Install
 
-1. Download the binary for your platform from the release page, or build it yourself (below). Version 1.1.0 changes the pace marker, and on Linux it also fixes two bugs in 1.0.0 (see Changes); if the release page does not have it yet, build from source. The release files are `ggccstatus-x86_64-windows.exe`, `ggccstatus-aarch64-windows.exe`, `ggccstatus-x86_64-linux`, `ggccstatus-aarch64-linux` and `SHA256SUMS`. To check a download: `sha256sum -c --ignore-missing SHA256SUMS`. The checksum file comes from the same page as the binaries, so it detects a damaged download, not a tampered release.
+1. Download the binary for your platform from the release page, or build it yourself (below). Version 1.1.0 changes the pace marker, and on Linux it also fixes two bugs in 1.0.0 (see Changes). The release files are `ggccstatus-x86_64-windows.exe`, `ggccstatus-aarch64-windows.exe`, `ggccstatus-x86_64-linux`, `ggccstatus-aarch64-linux` and `SHA256SUMS`. To check a download: `sha256sum -c --ignore-missing SHA256SUMS`. The checksum file comes from the same page as the binaries, so it detects a damaged download, not a tampered release.
 2. Copy it to a path without spaces under a short name, for example `~/.local/bin/ggccstatus` or `C:/Users/you/.local/bin/ggccstatus.exe`. On Linux, make it executable: `chmod +x ~/.local/bin/ggccstatus`.
 3. Make a copy of `~/.claude/settings.json` (for going back), then add this to it:
 
@@ -83,24 +83,25 @@ Options go on the command line in `settings.json`. There is no config file.
 
 Example: `"command": "C:/Users/you/.local/bin/ggccstatus.exe --lines=2 --bar=12"`.
 
-Flag values use only letters, digits and `_ . + -`, so the same command works through Git Bash and PowerShell. `NO_COLOR` is honoured.
+Flag values use only letters, digits and `_ . + -`, so the same command works through Git Bash and PowerShell. `NO_COLOR` is honoured. Run from a terminal, with nothing piped to it, the program prints the help text.
 
 ## Reading the line
 
 - `ctx` is how close the conversation is to auto-compaction. `–` means Claude Code has not reported it yet (the first second of a session).
 - `5h` and `7d` are the subscription limits. They are missing for the first second of a session, after a window resets until the next reply, and always for API-key accounts, because Claude Code does not send them then.
 - `▲+14%` after a percentage means usage is 14 points ahead of an even burn through that window: from `▲+1%` up, at this rate the limit runs out before it resets. It is dim from 0 to 4, yellow from 5 and red from 20. `▼-15%` means 15 points behind an even burn, which is headroom; it is green. With `--ascii` the arrows are `^` and `v`. The marker is shown whenever the window has a plausible reset time, except on a terminal too narrow for it.
+- `profile` names the Claude configuration directory when `CLAUDE_CONFIG_DIR` points somewhere other than `~/.claude`: its last part, without a leading `.claude-`.
 - Percentages are green below 50, yellow from 50 and red from 80.
 - On a narrow terminal, segments are dropped in a fixed order; the three percentages are kept down to 15 columns, and below that the line is cut.
-- `!json` means stdin was not usable JSON, `!flag` an unknown or invalid flag, `!panic` an internal error. The program exits 0 in all of these cases so that the line is never blanked; only a signal can end it otherwise (on Linux, SIGPIPE when whatever reads its output has already gone, when nothing would be shown anyway).
+- `!json` means stdin was not usable JSON, `!flag` an unknown or invalid flag, `!panic` an internal error. Input beyond 64 KiB is ignored. The program exits 0 in all of these cases so that the line is never blanked; only a signal can end it otherwise (on Linux, SIGPIPE when whatever reads its output has already gone, when nothing would be shown anyway).
 
 ## Git branch
 
-The branch is found by reading `.git` and `HEAD`, never by running git. To keep that safe in an untrusted checkout, the reader refuses network and device paths, a `HEAD` larger than 512 bytes or a `.git` file larger than a kilobyte, repositories owned by another user (Linux), and symlinks or junctions in place of `.git` or `HEAD` (Windows).
+When Claude Code reports a worktree branch on stdin, that branch is shown and no file is read, even with `--no-git`. Otherwise the branch is found by reading `.git` and `HEAD`, never by running git: the reader starts in the working directory and checks it and up to 31 of its parents, and honours `GIT_DIR` and `GIT_CEILING_DIRECTORIES`. A detached `HEAD` shows the first 7 characters of the commit. To keep that safe in an untrusted checkout, the reader refuses network and device paths, a `HEAD` larger than 512 bytes or a `.git` file larger than a kilobyte, repositories owned by another user (Linux), and symlinks or junctions in place of `.git` or `HEAD` (Windows).
 
 On Linux `HEAD` itself must be yours too: after `sudo git switch` it is root's, and the branch disappears until ownership is restored. A repository used under a different user id (a container's root over a bind mount) shows no branch either.
 
-It is not a sandbox. A symlink in the middle of a path is still followed by the operating system, and on Linux a symlinked `.git` or `HEAD` that points at one of your own files is followed. Someone who can write to a directory on the path (a shared group-writable directory, or a project under `/tmp`) and wins a race can make the program open, though never read, a file or device you have access to. A working directory on a network mount whose server has gone away can stall the lookup. The details are in `PLAN.md` section 6.5. `--no-git` turns the lookup off entirely.
+It is not a sandbox. A symlink in the middle of a path is still followed by the operating system, and on Linux a symlinked `.git` or `HEAD` that points at one of your own files is followed. Someone who can write to a directory on the path (a shared group-writable directory, or a project under `/tmp`) and wins a race can make the program open, though never read, a file or device you have access to. A working directory on a network mount whose server has gone away can stall the lookup. Where the reader looks is decided in `src/git.zig`, and what it may open in `src/os.zig`. `--no-git` turns the lookup off entirely.
 
 ## Build from source
 
@@ -133,7 +134,7 @@ Put back the copy of `settings.json` made when installing, or change `statusLine
 
 ## Changes
 
-- **1.1.0** (not yet released): the pace marker is shown on both windows whenever the reset time is plausible and the line has room, signed and with a unit: `▲+14%` ahead of an even burn (dim below 5, yellow from 5, red from 20), `▼-15%` behind it (green). In 1.0.x it was `▲14`, shown only from 5 points ahead. The marker is wider, so on a narrow terminal other segments are dropped a little sooner. It also contains the 1.0.1 changes below.
+- **1.1.0** (2026-12-07): the pace marker is shown on both windows whenever the reset time is plausible and the line has room, signed and with a unit: `▲+14%` ahead of an even burn (dim below 5, yellow from 5, red from 20), `▼-15%` behind it (green). In 1.0.x it was `▲14`, shown only from 5 points ahead. The marker is wider, so on a narrow terminal other segments are dropped a little sooner. It also contains the 1.0.1 changes below.
 - **1.0.1** (not released on its own; part of 1.1.0): two Linux fixes; Windows behaves as in 1.0.0, and no flag or output changed.
   - When Claude Code, or whatever runs the program, passes a non-blocking stdin, the program now waits for the input instead of treating the empty first read as the end, which in 1.0.0 showed `!json`.
   - The git reader refuses a short read of `.git` or `HEAD` that claims to be larger than what was read (which a network or FUSE file system could produce; no local one does): no branch is shown instead of a cut one.

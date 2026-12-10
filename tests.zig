@@ -150,12 +150,12 @@ fn compareWithReference(data: []const u8) !bool {
 
 // ---- output invariants ------------------------------------------------------------------------
 
-/// Properties every rendered output must have, whatever the input (PLAN.md rules 6 and 7).
+/// Properties every rendered output must have, whatever the input.
 fn checkOutput(out: []const u8, env: render.Env, opt: render.Options) !void {
     try testing.expect(out.len >= 2);
     try testing.expect(out[out.len - 1] == '\n');
     try testing.expect(std.unicode.utf8ValidateSlice(out));
-    // Nothing invisible or direction-changing survives sanitising (rule 7). ESC is checked below,
+    // Nothing invisible or direction-changing survives sanitising. ESC is checked below,
     // because our own colour sequences use it.
     var view = std.unicode.Utf8View.initUnchecked(out[0 .. out.len - 1]);
     var cps = view.iterator();

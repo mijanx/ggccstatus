@@ -153,7 +153,7 @@ jobs:
           done <<< "$found"
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --target "$(git rev-parse HEAD)" \
             --title "ggccstatus ${tag#v}" \
-            --notes "Binaries for Windows and Linux (x86_64 and aarch64) with SHA-256 checksums. The x86_64 binaries were tested by this workflow, the aarch64 Linux binary under emulation (qemu); the aarch64 Windows binary was built and checked but not run. Not code-signed. See README.md for installation and PLAN.md sections 2.7 to 2.9 for the measurements."
+            --notes "Binaries for Windows and Linux (x86_64 and aarch64) with SHA-256 checksums. The x86_64 binaries were tested by this workflow, the aarch64 Linux binary under emulation (qemu); the aarch64 Windows binary was built and checked but not run. Not code-signed. See README.md for installation and bench/results/ for the measurements."
           # The list can lag behind the create and the deletes for a moment.
           for _ in 1 2 3 4 5 6; do
             found="$(releases)"

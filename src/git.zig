@@ -1,4 +1,4 @@
-//! Finds the current git branch by reading `.git` and `HEAD` directly (PLAN.md 6.5).
+//! Finds the current git branch by reading `.git` and `HEAD` directly.
 //! No subprocess. File access goes through a small interface so the logic is testable
 //! and the real implementation can refuse anything that is not a small regular file.
 const std = @import("std");

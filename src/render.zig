@@ -1,4 +1,4 @@
-//! Renders the status line from scanned input (PLAN.md 6.3, 6.4, 6.6).
+//! Renders the status line from scanned input.
 //! Pure: everything that varies (clock, width, environment, branch) arrives through `Env`.
 const std = @import("std");
 const scan = @import("scan.zig");
@@ -50,7 +50,7 @@ pub const Env = struct {
 pub const out_cap = 4096;
 const five_hour_secs: i64 = 18_000;
 const seven_day_secs: i64 = 604_800;
-/// Truncation steps, applied cumulatively until the line fits (PLAN.md 6.6):
+/// Truncation steps, applied cumulatively until the line fits:
 ///  1 drop version      2 drop elapsed     3 drop lines        4 drop effort
 ///  5 cwd to last part  6 drop profile     7 branch to 16 cols 8 bars to 4 cells
 ///  9 drop pace        10 drop countdowns 11 drop cwd         12 drop branch
@@ -548,14 +548,14 @@ fn segCwd(c: *const Ctx, w: *Buf, first: *bool, level: u8) void {
 
 fn hasLines(c: *const Ctx) bool {
     if (!c.opt.has(.lines)) return false;
-    // Shown only when the added count is known (PLAN.md 6.1); a missing removed count is 0.
+    // Shown only when the added count is known; a missing removed count is 0.
     const added = c.in.lines_added orelse return false;
     return added != 0 or (c.in.lines_removed orelse 0) != 0;
 }
 
 fn segBranchAndLines(c: *const Ctx, w: *Buf, first: *bool, level: u8) void {
     var branch_shown = false;
-    // No working directory on stdin means no branch either (PLAN.md 6.1).
+    // No working directory on stdin means no branch either.
     const have_cwd = c.in.cwd.has() or c.in.ws_dir.has();
     if (c.opt.has(.branch) and have_cwd and level < 12 and textWidth(c.env.branch) > 0) {
         sep(w, first);

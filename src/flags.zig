@@ -1,4 +1,4 @@
-//! Command-line flags (PLAN.md 6.7). Pure: the OS layer feeds arguments in one at a time.
+//! Command-line flags. Pure: the OS layer feeds arguments in one at a time.
 //! Nothing here can fail: an unknown flag or invalid value keeps the default and sets `bad_flag`.
 const std = @import("std");
 const render = @import("render.zig");

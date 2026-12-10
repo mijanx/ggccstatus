@@ -5,12 +5,11 @@
   python3 -I tools/test-limits.py --reject-check <path>  # exit 1 when a check.py copies one
 
 Rejects a workflow or bench script that gives any check.py threshold flag a
-literal value, a check.py whose argparse defaults or CPU limits are not
-bench/limits.py fields, and a PLAN section 1.1 or phase-6 gate list that
-restates the value instead of naming the field. The embedded samples are the
-product-job text from c6e86b0, where CI enforced a 0.5 ms Linux direct limit
-that section 1.1 did not state, plus the 200 KiB budget written out as
-204800; and two mutations each rule must catch: a workflow passing
+literal value, and a check.py whose argparse defaults or CPU limits are not
+bench/limits.py fields. The embedded samples are the product-job text
+from c6e86b0, where CI enforced a 0.5 ms Linux direct limit that the
+planning document of the time (since removed) did not state, plus the
+200 KiB budget written out as 204800; and two mutations each rule must catch: a workflow passing
 --max-delta-ms 20 and a check.py with default=10 for --min-runs.
 """
 import importlib.util
@@ -46,16 +45,9 @@ CHECK_COPIES = (
     re.compile(r"default\s*=\s*200(?:\.0)?\b"),
     re.compile(r"default\s*=\s*1000\b"),
 )
-PROSE_NUMBERS = (
-    re.compile(r"\d+(?:\.\d+)?\s*ms\b"),
-    re.compile(r"\d+(?:\.\d+)?\s*KiB\b"),
-    re.compile(r"\d+(?:\.\d+)?\s*KB\b"),
-    re.compile(r"\d+(?:\.\d+)?\s*M cycles\b"),
-    re.compile(r"\b204800\b"),
-)
 FIX = "Read it from bench/limits.py. Do not write the number in this file."
 
-# Product job at c6e86b0. Section 1.1 of PLAN.md at that commit stated the
+# Product job at c6e86b0. The planning document at that commit (since removed) stated the
 # wrapped 2 ms allowance and did not mention this 0.5 ms direct limit.
 PAST_CI = """\
             check_extra: "--max-direct-delta-ms 0.5"
@@ -116,48 +108,6 @@ def check_py_problems(path, text):
     return found
 
 
-def between(text, start, end):
-    i = text.find(start)
-    if i < 0:
-        return None
-    j = text.find(end, i + len(start))
-    if j < 0:
-        return None
-    return text[i:j]
-
-
-def plan_problems(text, path="PLAN.md"):
-    sections = (
-        ("section 1.1", "Acceptance thresholds", "## 2. Evidence",
-         ("MAX_DELTA_MS", "LINUX_DIRECT_DELTA_MS", "LINUX_PEAK_DELTA_KB", "MAX_SIZE_BYTES")),
-        ("phase 6", "6. **CI gates", "7. **Rollout",
-         ("MAX_DELTA_MS", "LINUX_DIRECT_DELTA_MS", "MAX_SIZE_BYTES", "CPU_CYCLE_MARGIN", "CPU_TIME_MARGIN_US")),
-    )
-    found = []
-    for label, start, end, names in sections:
-        chunk = between(text, start, end)
-        where = f"{path} {label}"
-        if chunk is None:
-            found.append(f"{where}: section markers not found ({start!r} .. {end!r})")
-            continue
-        if "bench/limits.py" not in chunk:
-            found.append(f"{where}: must point at bench/limits.py, the only copy of the acceptance thresholds")
-        for name in names:
-            if name not in chunk:
-                found.append(f"{where}: must name {name} from bench/limits.py instead of copying its value")
-        for rx in PROSE_NUMBERS:
-            seen = []
-            for m in rx.finditer(chunk):
-                if m.group(0) in seen:
-                    continue
-                seen.append(m.group(0))
-                found.append(
-                    f"{where}: restates a gate number ({m.group(0)!r}). "
-                    "Name the field in bench/limits.py instead of copying the value."
-                )
-    return found
-
-
 def require_rejected(problems, label):
     if problems:
         return []
@@ -177,14 +127,8 @@ def main():
             sys.exit(f"{sys.argv[2]}: expected a copied gate number, found none")
         print("\n".join(problems))
         sys.exit(1)
-    if len(sys.argv) == 3 and sys.argv[1] == "--reject-plan":
-        problems = plan_problems(open(sys.argv[2], encoding="utf-8").read(), sys.argv[2])
-        if not problems:
-            sys.exit(f"{sys.argv[2]}: expected a restated gate number, found none")
-        print("\n".join(problems))
-        sys.exit(1)
     if len(sys.argv) != 1:
-        sys.exit("usage: tools/test-limits.py [--reject-file PATH | --reject-check PATH | --reject-plan PATH]")
+        sys.exit("usage: tools/test-limits.py [--reject-file PATH | --reject-check PATH]")
 
     problems = []
     for rel in WORKFLOWS:
@@ -199,7 +143,6 @@ def main():
             problems.append(f"{rel}: must obtain the threshold with `{needle}`")
     problems.extend(check_py_problems(
         "bench/check.py", open(os.path.join(ROOT, "bench/check.py"), encoding="utf-8").read()))
-    problems.extend(plan_problems(open(os.path.join(ROOT, "PLAN.md"), encoding="utf-8").read()))
     problems.extend(require_rejected(
         workflow_problems("c6e86b0 .github/workflows/ci.yml", PAST_CI), "embedded c6e86b0 workflow"))
     problems.extend(require_rejected(

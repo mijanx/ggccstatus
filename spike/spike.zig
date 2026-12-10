@@ -1,4 +1,4 @@
-//! Phase 2 spike: the smallest program that exercises the real I/O path.
+//! Startup spike: the smallest program that exercises the real I/O path.
 //! Reads stdin to end of input, extracts model.display_name naively, writes one line.
 //! It exists to measure startup cost and the import table; it is not the product.
 const std = @import("std");
@@ -87,7 +87,7 @@ fn run() void {
 // signal; safety-checked code reports its failures through the panic handler below instead.
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .signal_stack_size = null };
 
-// Any safety-check failure still has to produce a line and exit 0 (PLAN.md rule 6).
+// Any safety-check failure still has to produce a line and exit 0.
 pub const panic = std.debug.FullPanic(panicFn);
 fn panicFn(_: []const u8, _: ?usize) noreturn {
     writeAll("ggccstatus !panic\n");

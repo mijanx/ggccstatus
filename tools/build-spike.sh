@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the phase 2 spike and the empty baseline for one target (default: the host).
+# Build the startup spike (spike/) and the empty baseline for one target (default: the host).
 # Usage: tools/build-spike.sh [target]      e.g. x86_64-windows, x86_64-linux, aarch64-linux
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

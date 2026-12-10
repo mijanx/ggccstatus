@@ -3,10 +3,10 @@
   python3 -I tools/test-allowlist.py
   python3 -I tools/test-allowlist.py --reject-file <path>
 
-PLAN.md and README.md may name that set. They may not enumerate it. An
+README.md may name that set. It may not enumerate it. An
 enumeration of four or more of its names is a second copy, and the check
 names any name the copy dropped. At 6780476 the code's ALLOWED included
-ppoll and the PLAN.md enumeration did not (review finding O15). The
+ppoll and the enumeration in the old plan document did not. The
 follow-up sentence that says ppoll was added left the enumeration in place.
 """
 import os
@@ -14,7 +14,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DOCS = ("PLAN.md", "README.md")
+DOCS = ("README.md",)
 FIX = "The only list is ALLOWED in tools/linux-gates.py. Do not copy it."
 
 # The phase-4 sentence still present at 6780476, after ppoll had joined ALLOWED.
@@ -75,7 +75,7 @@ def main():
     found = []
     for rel in DOCS:
         found.extend(problems(rel, open(os.path.join(ROOT, rel), encoding="utf-8").read(), allowed))
-    past = problems("6780476 PLAN.md", PAST_PLAN, allowed)
+    past = problems("6780476 plan document", PAST_PLAN, allowed)
     if not past or not any("ppoll" in line for line in past):
         found.append("embedded 6780476 enumeration: the checker must reject it and name the missing ppoll")
     if found:

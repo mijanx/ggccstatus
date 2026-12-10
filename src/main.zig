@@ -1,5 +1,5 @@
 //! ggccstatus: a status line for Claude Code. Reads the statusline JSON on stdin, writes one line.
-//! See PLAN.md for the contract. Wiring only: everything testable lives in the pure modules.
+//! README.md describes the behaviour. Wiring only: everything testable lives in the pure modules.
 const std = @import("std");
 const os = @import("os.zig");
 const scan = @import("scan.zig");

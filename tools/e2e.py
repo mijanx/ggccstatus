@@ -154,8 +154,8 @@ def test_arguments():
 
 
 def test_shell_wrapper():
-    """Through a shell, as Claude Code runs the command: Git Bash on Windows (the form captured in
-    PLAN.md 2.4) and PowerShell (its fallback when Git Bash is absent), /bin/sh on Linux."""
+    """Through a shell, as Claude Code runs the command: Git Bash on Windows (the observed form)
+    and PowerShell (its fallback when Git Bash is absent), /bin/sh on Linux."""
     data = fixture("01-plain-rl-ctx-prompted-cache.json")
     if IS_WIN:
         shell = os.environ.get("GGCC_BASH", r"C:\Program Files\Git\bin\bash.exe")
@@ -174,7 +174,7 @@ def test_shell_wrapper():
     check("shell wrapper gives the same output as a direct run", p.returncode == 0 and p.stdout == direct[1] and b"!flag" not in p.stdout,
           repr((p.stdout, direct[1])))
     if not IS_WIN:
-        # Which shell Claude Code uses on Linux has not been captured (PLAN.md 9): /bin/sh is dash
+        # Which shell Claude Code uses on Linux has not been captured: /bin/sh is dash
         # on Debian and Ubuntu and bash elsewhere, and a user's own shell may be either.
         bash = shutil.which("bash")
         check("bash is available for the second wrapper test", bash is not None)
@@ -198,7 +198,7 @@ def test_shell_wrapper():
 
 
 def test_flag_set():
-    """Every flag in PLAN.md 6.7, through a real command line."""
+    """Every flag, through a real command line."""
     data = fixture("01-plain-rl-ctx-prompted-cache.json")
     code, out, _ = run(RELEASE, args=["--version"])
     check("--version", code == 0 and out.startswith(b"ggccstatus ") and one_line(out), repr(out))
@@ -367,7 +367,7 @@ def test_linux_golden():
 
 
 def test_stdin_delivery():
-    """PLAN.md rule 5: stdin is read to the end, however it arrives. Claude Code's pipe may hand
+    """Stdin is read to the end, however it arrives. Claude Code's pipe may hand
     the document over in pieces, and on Linux a Node parent may give the child a socket instead of
     a pipe; the line must be the same as when the whole document is written at once."""
     data = fixture("01-plain-rl-ctx-prompted-cache.json")

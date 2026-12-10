@@ -1,4 +1,4 @@
-"""Benchmark statusline candidates the way Claude Code invokes them (PLAN.md section 1.1).
+"""Benchmark statusline candidates the way Claude Code invokes them.
 
 Usage:
   python -I bench/bench.py --fixture fixtures/01-plain-rl-ctx-prompted-cache.json --runs 1000 \

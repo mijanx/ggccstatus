@@ -1,6 +1,6 @@
 #!/bin/bash
-# Benchmark and gate the Linux build on this machine, the way CI does on its runner (PLAN.md 1.1,
-# 2.8 and 2.9). Builds the host binary and the do-nothing baseline, times both through /bin/sh and
+# Benchmark and gate the Linux build on this machine, the way CI does on its runner.
+# Builds the host binary and the do-nothing baseline, times both through /bin/sh and
 # directly, reads their CPU time and exact peak memory, applies bench/limits.py and runs the
 # system-call gates.
 #
@@ -100,7 +100,7 @@ for spec in "in-repo:$work/in-repo.json:$branch" "no-repo-deep:$work/no-repo-dee
   name="${spec%%:*}"; rest="${spec#*:}"; fixture="${rest%%:*}"; expect="${rest#*:}"
   out="$prefix"; [ "$name" = "in-repo" ] || out="$prefix-$name"
   echo "== $name"
-  # COLUMNS as Claude Code sets it (PLAN.md 2.4), so that the whole line, branch included, is drawn.
+  # COLUMNS as Claude Code sets it, so that the whole line, branch included, is drawn.
   COLUMNS=200 "${pin[@]}" python3 -I bench/bench.py --fixture "$fixture" --runs "$runs" --cold-runs "$cold" \
     --candidate "empty=zig-out/spike/empty-$target" \
     --candidate "ggccstatus=$bin" \

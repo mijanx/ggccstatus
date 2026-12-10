@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux gates for a built ggccstatus binary (PLAN.md section 4, rules 1 and 2). Used by CI, by the
+# Linux gates for a built ggccstatus binary. Used by CI, by the
 # release workflow on the exact binaries it publishes, and by tools/bench-linux.sh on a developer
 # machine.
 #

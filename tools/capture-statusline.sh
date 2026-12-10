@@ -1,5 +1,5 @@
 #!/bin/bash
-# TEMPORARY fixture capture for ggccstatus phase 1.
+# Fixture capture for ggccstatus (feeds tools/make-fixtures.py).
 # Saves the exact stdin bytes Claude Code sends to the statusline command,
 # plus a little spawn metadata, then renders with the existing statusline.
 # Set GGCC_CAPTURE_ORIG to the statusline command that should keep rendering while capturing;

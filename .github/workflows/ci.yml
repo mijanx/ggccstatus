@@ -279,7 +279,7 @@ jobs:
 
       - name: Benchmark against the do-nothing baseline
         env:
-          # As Claude Code sets it (PLAN.md 2.4), so the whole line is drawn and --expect can
+          # As Claude Code sets it, so the whole line is drawn and --expect can
           # require the branch in every run.
           COLUMNS: "200"
         run: |
@@ -317,7 +317,7 @@ jobs:
               ggccstatus-x86_64-linux ggccstatus-aarch64-linux) || true
             echo '```'
             if [ -f product-out/check.txt ]; then
-              echo "### Thresholds (PLAN.md 1.1)"; echo '```'; cat product-out/check.txt; echo '```'
+              echo "### Thresholds (bench/limits.py)"; echo '```'; cat product-out/check.txt; echo '```'
             fi
             if [ -f product-out/summary.md ]; then
               echo "### System-call gates (Linux)"; cat product-out/summary.md

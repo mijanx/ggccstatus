@@ -1,4 +1,4 @@
-//! Single-pass JSON scanner for the Claude Code statusline payload (PLAN.md 6.1).
+//! Single-pass JSON scanner for the Claude Code statusline payload.
 //! Extracts a fixed set of paths into `Input`; everything else is skipped structurally.
 //! Pure: no OS calls, no allocation.
 const std = @import("std");
@@ -436,7 +436,7 @@ pub fn toPct(v: ?f64) ?u8 {
     return @intFromFloat(@floor(x + 0.5));
 }
 
-/// Counts and timestamps are rounded to the nearest integer (PLAN.md 6.1).
+/// Counts and timestamps are rounded to the nearest integer.
 pub fn toCount(v: ?f64) ?u64 {
     const x = v orelse return null;
     if (!(x >= 0) or x > 1e15) return null;

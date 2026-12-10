@@ -422,8 +422,8 @@ pub const WinArgs = struct {
 
 // ---- files (only for the git branch reader) ---------------------------------------------------
 
-/// Reads small regular files for the git reader and nothing else. What it refuses is listed in
-/// PLAN.md 6.5; in short: anything that is not a plain local file the current user owns.
+/// Reads small regular files for the git reader and nothing else. It refuses anything that is not
+/// a plain local file the current user owns.
 pub const Fs = struct {
     /// Linux: the effective user id that every file must belong to. Read once, by `init`. No
     /// default, so that `Fs{}` cannot compile and silently mean "owned by root".
@@ -657,7 +657,7 @@ test "Linux file reader: kinds of path, ownership and size limits" {
     // Neither a FIFO nor a device is read; neither may block.
     try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, t.path("fifo", &p), &buf));
     try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, t.path("link-to-device", &p), &buf));
-    // A symlink to one of our own regular files is followed (PLAN.md 6.5 lists this as residual).
+    // A symlink to one of our own regular files is followed (a known residual, see README.md).
     try testing.expect(Fs.readLinux(me, t.path("link-to-head", &p), &buf) == .ok);
     // Paths the kernel would read differently from what was asked are refused before any call.
     try testing.expectEqual(git.ReadResult.other, Fs.readLinux(me, "/tmp/a\x00b", &buf));

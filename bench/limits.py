@@ -1,8 +1,8 @@
-"""Acceptance thresholds for PLAN.md section 1.1. This module is the only copy.
+"""Acceptance thresholds. This module is the only copy.
 
 CI, the release workflow, tools/bench-linux.sh and bench/check.py read these
 values. tools/test-limits.py rejects another copy. The Linux direct limit
-was enforced from the workflow while section 1.1 did not state it (commit
+was enforced from the workflow while the documented thresholds did not state it (commit
 c6e86b0); the same numbers were then copied into tools/bench-linux.sh.
 """
 

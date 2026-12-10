@@ -1,4 +1,4 @@
-"""System-call gates for a built Linux binary (PLAN.md section 4, rules 1 and 2, and section 5).
+"""System-call gates for a built Linux binary.
 Called by tools/linux-gates.sh, which checks static linking and the tools first.
 
   python3 -I tools/linux-gates.py <binary> <output directory>
@@ -16,7 +16,7 @@ subdirectory, through a linked worktree's .git file, through GIT_DIR, outside an
 
   - every system call is on the allowlist: no network, no second process, no memory mapping;
   - there is exactly one execve, and the one ioctl allowed is the terminal check on stdin;
-  - the only paths examined or opened are named .git or HEAD (the files section 5 allows), every
+  - the only paths examined or opened are named .git or HEAD (the only files the program reads), every
     open is read-only, and with --no-git there are none at all;
   - the only write is to stdout, and the line shows what the scenario is meant to exercise (the
     branch, the !json or !flag marker, the help text), so a trace of the wrong path cannot pass.

@@ -1,4 +1,4 @@
-"""Gate a bench.py JSON result against bench/limits.py (PLAN.md section 1.1).
+"""Gate a bench.py JSON result against bench/limits.py.
 
   python -I bench/check.py result.json --candidate ggccstatus [--baseline empty] [--beats previous]
                            [--max-delta-ms N] [--max-direct-delta-ms N] [--max-size-kb N] [--min-runs N]
