@@ -141,3 +141,7 @@ Put back the copy of `settings.json` made when installing, or change `statusLine
 
   Also new: Linux is now measured on a desktop as well as on CI runners, including peak memory, and CI traces fourteen situations instead of one; the aarch64 Linux binary is run through the end-to-end tests under emulation.
 - **1.0.0** (2026-12-04): first release.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

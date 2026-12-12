@@ -60,7 +60,15 @@ echo "$sha  $archive" | sha256sum -c - >&2
 rm -rf "$tmp" "$dest/$name"
 mkdir -p "$tmp"
 if [ "$ext" = "zip" ]; then
-  unzip -q -o "$archive" -d "$tmp"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$archive" -d "$tmp"
+  else
+    # Git for Windows does not always include unzip. Pass native paths as data
+    # so PowerShell also handles spaces and quotes in the checkout location.
+    ZIG_ARCHIVE="$(cygpath -w "$archive")" ZIG_EXTRACT_DIR="$(cygpath -w "$tmp")" \
+      powershell.exe -NoProfile -NonInteractive -Command \
+        'Expand-Archive -LiteralPath $env:ZIG_ARCHIVE -DestinationPath $env:ZIG_EXTRACT_DIR -Force'
+  fi
 else
   tar -xJf "$archive" -C "$tmp"
 fi
