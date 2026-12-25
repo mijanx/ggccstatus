@@ -1,0 +1,192 @@
+/// Finds the branch by reading `.git` and `HEAD`. A port of src/git.zig and of the file rules of src/os.zig.
+namespace ggcc.git
+
+@repr(C)
+@derive(Copy)
+pub struct Stat { words: [i64; 18] }
+
+@repr(C)
+@derive(Copy)
+pub struct Wait { fd: i32, events: i16, revents: i16 }
+
+/// The C library's functions. A path ends with a zero byte.
+pub extern service Sys {
+    fn geteuid() -> u32 = "geteuid";
+    fn stat(@ptr path: [u8], mut status: Stat) -> i32 fails { std.os.Errno } = "stat";
+    fn fstat(fd: i32, mut status: Stat) -> i32 fails { std.os.Errno } = "fstat";
+    fn open(@ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "open";
+    fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn close(fd: i32) -> i32 = "close";
+    fn ppoll(mut entry: Wait, count: u64, timeout: u64, mask: u64) -> i32 = "ppoll";
+}
+
+/// O_RDONLY, O_NOCTTY, O_NONBLOCK (a pipe that takes a file's place can't hang us) and O_CLOEXEC.
+const OPEN_FLAGS: i32 = 0x100 | 0x800 | 0x80000
+
+const MOST_LEVELS: u64 = 32
+const MOST_PATH: u64 = 1024
+const MOST_HEAD: u64 = 512
+const MOST_GIT_FILE: u64 = 1024
+
+const ENOENT: i32 = 2
+const ENOTDIR: i32 = 20
+
+// struct stat of x86-64: the mode and the owner share word 3, and the size is word 6.
+fn Stat.type(s: Stat) -> i64 { s.words[3] & 0xF000 }
+fn Stat.is_directory(s: Stat) -> bool { s.type() == 0x4000 }
+fn Stat.is_file(s: Stat) -> bool { s.type() == 0x8000 }
+fn Stat.owner(s: Stat) -> u32 { (s.words[3] >> 32).to_u32() }
+
+enum Found {
+    Nothing
+    Directory
+    Other
+    Content { bytes: std.bytes.Bytes }
+}
+
+/// Reads a small regular file that belongs to this user.
+fn read(path: std.bytes.Bytes) -> Found needs { Sys } {
+    if path.is_empty() || path.view_of().find_byte(0, path.len(), 0) < path.len() { return .Other }
+    let name = path.clone()
+    name.push_byte(0)
+    let status = Stat { words: [0; 18] }
+    try {
+        Sys.stat(name, mut status)?
+    } catch {
+        std.os.Errno { code } => return if code == ENOENT || code == ENOTDIR { .Nothing } else { .Other },
+    }
+    // Like git, we don't trust a repository that is someone else's.
+    if status.owner() != Sys.geteuid() { return .Other }
+    if status.is_directory() { return .Directory }
+    if !status.is_file() { return .Other }
+    let fd = try { Sys.open(name, OPEN_FLAGS)? } catch { std.os.Errno { .. } => return .Other }
+    let found = read_open(fd)
+    let _ = Sys.close(fd)
+    found
+}
+
+/// One read is enough for a local file this small. A short one would cut the branch's name.
+fn read_open(fd: i32) -> Found needs { Sys } {
+    let buffer: [u8; 1025] = [0; 1025]
+    let status = Stat { words: [0; 18] }
+    let count = try {
+        Sys.fstat(fd, mut status)?
+        if status.owner() != Sys.geteuid() || !status.is_file() { return .Other }
+        Sys.read(fd, mut buffer)?
+    } catch {
+        std.os.Errno { .. } => return .Other,
+    }
+    if count <= MOST_GIT_FILE.to_i64() && count != status.words[6] { return .Other }
+    let bytes = std.bytes.Bytes.with_capacity(count.to_u64())
+    bytes.push_bytes(buffer[..count.to_u64()])
+    .Content(bytes)
+}
+
+fn is_absolute(path: [u8]) -> bool { path.starts_with("/") }
+
+fn without_slashes(path: [u8]) -> [u8] from { path } {
+    let end = path.len()
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    path[..end]
+}
+
+/// Empty at the root.
+fn parent(path: [u8]) -> [u8] from { path } {
+    if path.len() <= 1 { return path[..0] }
+    let at = path.len()
+    while at > 1 && path[at - 1] != '/' { at -= 1 }
+    if at <= 1 { path[..1] } else { without_slashes(path[..at - 1]) }
+}
+
+fn is_ceiling(list: [u8], path: [u8]) -> bool {
+    let start: u64 = 0
+    while start < list.len() {
+        let end = list.find_byte(start, list.len(), ':')
+        let entry = list[start..end]
+        if is_absolute(entry) && without_slashes(entry).eq(path) { return true }
+        start = end + 1
+    }
+    false
+}
+
+/// Empty if the path is too long.
+fn join(directory: [u8], name: [u8]) -> std.bytes.Bytes {
+    let path = std.bytes.Bytes.with_capacity(directory.len() + name.len() + 2)
+    path.push_bytes(directory)
+    if !directory.is_empty() && directory[directory.len() - 1] != '/' { path.push_byte('/') }
+    path.push_bytes(name)
+    if path.len() > MOST_PATH { path.clear() }
+    path
+}
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+fn trim(d: [u8]) -> [u8] from { d } {
+    let start: u64 = 0
+    let end = d.len()
+    while start < end && is_space(d[start]) { start += 1 }
+    while end > start && is_space(d[end - 1]) { end -= 1 }
+    d[start..end]
+}
+
+fn is_hex(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+
+/// The branch that a HEAD file names, or the start of its commit. At most 128 bytes.
+fn branch_in(head: [u8]) -> [u8] from { head } {
+    let text = trim(head)
+    if text.starts_with("ref:") {
+        let name = trim(text[4..])
+        if name.starts_with("refs/heads/") { name = name[11..] }
+        // A repository with reftables has a placeholder here.
+        if name.eq(".invalid") { return head[..0] }
+        for c in name {
+            if is_space(c) { return head[..0] }
+        }
+        return name[..std.num.min(name.len(), 128)]
+    }
+    if text.len() != 40 && text.len() != 64 { return head[..0] }
+    for c in text {
+        if !is_hex(c) { return head[..0] }
+    }
+    text[..7]
+}
+
+fn branch_of(directory: [u8]) -> std.bytes.Bytes needs { Sys } {
+    let branch = std.bytes.Bytes.new()
+    if read(join(directory, "HEAD")) is .Content(head) {
+        if head.len() <= MOST_HEAD { branch.push_bytes(branch_in(head)) }
+    }
+    branch
+}
+
+fn branch_from(directory: [u8], named: [u8]) -> std.bytes.Bytes needs { Sys } {
+    if is_absolute(named) { return branch_of(named) }
+    let path = join(directory, named)
+    if path.is_empty() { move path } else { branch_of(path) }
+}
+
+/// The branch of the repository that holds a directory, or nothing.
+pub fn find(directory: [u8], git_directory: [u8], ceilings: [u8]) -> std.bytes.Bytes needs { Sys } {
+    let none = std.bytes.Bytes.new()
+    if !is_absolute(directory) { return none }
+    let at = without_slashes(directory)
+    if !git_directory.is_empty() { return branch_from(at, git_directory) }
+    for _ in 0..MOST_LEVELS {
+        let path = join(at, ".git")
+        match read(path) {
+            .Directory => return branch_of(path),
+            .Content(content) => {
+                let text = trim(content)
+                if content.len() > MOST_GIT_FILE || !text.starts_with("gitdir:") { return none }
+                let named = trim(text[7..])
+                if named.is_empty() { return none }
+                return branch_from(at, named)
+            }
+            .Other => return none,
+            .Nothing => {}
+        }
+        at = parent(at)
+        if at.is_empty() || is_ceiling(ceilings, at) { return none }
+    }
+    none
+}

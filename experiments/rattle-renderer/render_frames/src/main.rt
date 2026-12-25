@@ -1,0 +1,72 @@
+//! Reads frames on standard input and writes each one's status line. A frame and an output each
+//! come after their length, a little-endian u32. The status is 0, 1 for a failed read or write, or 2
+//! for a frame that is cut short or malformed.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::io;
+
+#[unconfined]
+#[partial]
+fn read_all() -> Option<Vec<u8>> {
+    let mut all: Vec<u8> = Vec::new();
+    let mut buffer = [0; 65536];
+    loop {
+        match io::read(0, &mut buffer) {
+            Ok(0) => return Some(all),
+            Ok(count) => {
+                for &byte in buffer.split_at(count).0 {
+                    all.push(byte);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn put_length(out: &mut Vec<u8>, length: usize) {
+    out.push((length % 256) as u8);
+    out.push((length / 256 % 256) as u8);
+    out.push((length / 65536 % 256) as u8);
+    out.push((length / 16777216 % 256) as u8);
+}
+
+#[unconfined]
+#[partial]
+fn main() -> u8 {
+    let input = match read_all() {
+        Some(input) => input,
+        None => return 1,
+    };
+    let mut rest: &[u8] = &input;
+    let mut out: Vec<u8> = Vec::new();
+    while rest.len() >= 4 {
+        let low = rest[0] as usize + 256 * rest[1] as usize;
+        let size = low + 65536 * (rest[2] as usize + 256 * rest[3] as usize);
+        rest = rest.split_at(4).1;
+        if size > rest.len() {
+            return 2;
+        }
+        let (frame, after) = rest.split_at(size);
+        rest = after;
+        let line = match statusline::parse(frame) {
+            Some(status) => statusline::render(&status),
+            None => return 2,
+        };
+        put_length(&mut out, line.len());
+        for &byte in &line {
+            out.push(byte);
+        }
+        if out.len() > 1_000_000 {
+            if io::write_all(1, &out).is_err() {
+                return 1;
+            }
+            out = Vec::new();
+        }
+    }
+    if rest.len() > 0 {
+        return 2;
+    }
+    if io::write_all(1, &out).is_err() { 1 } else { 0 }
+}

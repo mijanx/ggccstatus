@@ -1,0 +1,16 @@
+2026-12-25T11:13:48Z
+Linux 7.0.0-44-generic x86_64
+AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+load before: 11.52 11.15 7.58
+ab0ed6b355cf3377ebaa1e439b8f7c98bb217085baeff68e82812d438e971e12  blood-default
+e6e014878e4f26c565c3934d12cae74a439b1aba9ca515aaa9e71f6835956855  blood-static
+ffcb21b2de563923cc61d79e23dd4e378be35806618a247698aec769f1bf3eab  empty
+fc45a5fcbbd0ffba9ee5bee2240255a65be96de4931268fff4f0efcf5d8c99e9  rattle
+c0413081b2b2e5e94da2a0cc373a2215812fb7b090e4a31541e25a34bad6d680  zig
+178360 blood-default
+217176 blood-static
+  1936 empty
+193576 rattle
+ 60848 zig
+651896 total
+load after: 13.48 11.90 8.43

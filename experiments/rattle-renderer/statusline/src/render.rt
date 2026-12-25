@@ -1,0 +1,531 @@
+//! Which segments a line has, and what is dropped until it fits. This follows src/render.zig
+//! function by function. Nothing here can break the contract of `render`: see line.rt.
+
+use crate::line::{
+    cut, encode, finish, put_all, Line, BLUE, BOLD, CYAN, DIM, GREEN, PLAIN, RED, YELLOW,
+};
+use crate::text::{byte, head, same, tail, text_width};
+
+/// Everything that the status line depends on. A number whose `has_` is false is unknown.
+#[derive(Clone, Copy)]
+pub struct Status<'a> {
+    pub malformed: bool,
+    pub bad_flag: bool,
+    pub ascii: bool,
+    pub windows: bool,
+    pub has_context: bool,
+    pub has_five: bool,
+    pub has_five_reset: bool,
+    pub has_week: bool,
+    pub has_week_reset: bool,
+    pub has_added: bool,
+    pub has_removed: bool,
+    pub has_duration: bool,
+    pub has_worktree: bool,
+    pub color: u8,
+    pub lines: u8,
+    pub bar: u8,
+    pub padding: u8,
+    pub segments: u16,
+    pub columns: u32,
+    pub context: u8,
+    pub five: u8,
+    pub week: u8,
+    pub five_reset: u64,
+    pub week_reset: u64,
+    pub now: u64,
+    pub added: u64,
+    pub removed: u64,
+    pub duration: u64,
+    pub model_name: &'a [u8],
+    pub model_id: &'a [u8],
+    pub effort: &'a [u8],
+    pub version: &'a [u8],
+    pub cwd: &'a [u8],
+    pub workspace: &'a [u8],
+    pub branch: &'a [u8],
+    pub home: &'a [u8],
+    pub config: &'a [u8],
+}
+
+const SEGMENT_CONTEXT: u16 = 1;
+const SEGMENT_FIVE: u16 = 2;
+const SEGMENT_WEEK: u16 = 4;
+const SEGMENT_MODEL: u16 = 8;
+const SEGMENT_EFFORT: u16 = 16;
+const SEGMENT_PROFILE: u16 = 32;
+const SEGMENT_CWD: u16 = 64;
+const SEGMENT_BRANCH: u16 = 128;
+const SEGMENT_LINES: u16 = 256;
+const SEGMENT_ELAPSED: u16 = 512;
+const SEGMENT_VERSION: u16 = 1024;
+
+/// The last truncation step. src/render.zig lists them all.
+const LAST_LEVEL: u8 = 16;
+
+/// The bytes that a whole output may take, but for its last newline.
+const ROOM: usize = 4080;
+
+const FIVE_HOURS: u64 = 18_000;
+const SEVEN_DAYS: u64 = 604_800;
+
+fn wants(status: &Status<'_>, segment: u16) -> bool {
+    status.segments / segment.max(1) % 2 == 1
+}
+
+fn separate(line: &mut Line, level: u8) {
+    if line.width > 0 || line.cells.len() > 0 {
+        line.push(32, PLAIN);
+        if level < 15 {
+            line.push(32, PLAIN);
+        }
+    }
+}
+
+fn percent_style(percent: u8) -> u8 {
+    if percent < 50 {
+        GREEN
+    } else if percent < 80 {
+        YELLOW
+    } else {
+        RED
+    }
+}
+
+fn put_bar(line: &mut Line, ascii: bool, percent: u8, cells: u8) {
+    let cells = cells as u32;
+    let eighths = (percent as u32).wrapping_mul(cells).wrapping_mul(8).wrapping_add(50) / 100;
+    let mut full = eighths / 8;
+    let mut part = eighths % 8;
+    if ascii {
+        full = (eighths + 4) / 8;
+        part = 0;
+    }
+    if full > cells {
+        full = cells;
+    }
+    let style = percent_style(percent);
+    for _i in 0..full {
+        line.push(if ascii { 35 } else { 0x2588 }, style);
+    }
+    let mut drawn = full;
+    if part > 0 {
+        line.push(0x2590 - part, style);
+        drawn = drawn.saturating_add(1);
+    }
+    for _j in drawn..cells {
+        line.push(if ascii { 45 } else { 0x2591 }, DIM);
+    }
+}
+
+fn put_duration(line: &mut Line, seconds: u64, style: u8) {
+    if seconds < 60 {
+        line.put(b"<1m", style);
+    } else if seconds < 3600 {
+        line.put_number(seconds / 60, style);
+        line.put(b"m", style);
+    } else if seconds < 86_400 {
+        line.put_number(seconds / 3600, style);
+        line.put(b"h", style);
+        line.put_number(seconds % 3600 / 60, style);
+        line.put(b"m", style);
+    } else {
+        line.put_number(seconds / 86_400, style);
+        line.put(b"d", style);
+        line.put_number(seconds % 86_400 / 3600, style);
+        line.put(b"h", style);
+    }
+}
+
+/// The label, bar and percentage that the three usage segments share.
+fn put_usage(line: &mut Line, status: &Status<'_>, level: u8, label: &[u8], known: bool, percent: u8) {
+    separate(line, level);
+    if level < 16 {
+        line.put(label, DIM);
+        line.put(b" ", PLAIN);
+    }
+    let cells = if level >= 14 {
+        0
+    } else if level >= 8 && status.bar > 4 {
+        4
+    } else {
+        status.bar
+    };
+    if cells > 0 {
+        put_bar(line, status.ascii, if known { percent } else { 0 }, cells);
+        line.put(b" ", PLAIN);
+    }
+    if known {
+        let style = percent_style(percent);
+        line.put_number(percent as u64, style);
+        line.put(b"%", style);
+    } else {
+        line.push(if status.ascii { 45 } else { 0x2013 }, DIM);
+    }
+}
+
+/// How far a window has passed, in percent.
+fn elapsed_percent(remaining: u64, window: u64) -> u64 {
+    if window == 0 {
+        return 0;
+    }
+    window.saturating_sub(remaining).saturating_mul(100).saturating_add(window / 2) / window
+}
+
+/// The pace marker and the countdown, for a reset time that makes sense.
+fn put_reset(line: &mut Line, status: &Status<'_>, level: u8, percent: u8, reset: u64, window: u64) {
+    let remaining = reset.saturating_sub(status.now);
+    if remaining == 0 || remaining > window.saturating_add(60) {
+        return;
+    }
+    if level < 9 {
+        // Signed, and always shown: `+` at or ahead of an even burn, `-` behind it.
+        let used = percent as u64;
+        let elapsed = elapsed_percent(remaining, window);
+        line.put(b" ", PLAIN);
+        if used >= elapsed {
+            let pace = used.saturating_sub(elapsed);
+            let style = if pace >= 20 { RED } else if pace >= 5 { YELLOW } else { DIM };
+            line.push(if status.ascii { 94 } else { 0x25B2 }, style);
+            line.put(b"+", style);
+            line.put_number(pace, style);
+            line.put(b"%", style);
+        } else {
+            line.push(if status.ascii { 118 } else { 0x25BC }, GREEN);
+            line.put(b"-", GREEN);
+            line.put_number(elapsed.saturating_sub(used), GREEN);
+            line.put(b"%", GREEN);
+        }
+    }
+    if level < 10 {
+        line.put(b" ", PLAIN);
+        put_duration(line, remaining, DIM);
+    }
+}
+
+fn put_model(line: &mut Line, status: &Status<'_>, level: u8) {
+    if !wants(status, SEGMENT_MODEL) || level >= 13 {
+        return;
+    }
+    let name = if status.model_name.len() > 0 { status.model_name } else { status.model_id };
+    if text_width(name) == 0 {
+        return;
+    }
+    separate(line, level);
+    line.put_text(name, 32, status.ascii, BOLD);
+    if wants(status, SEGMENT_EFFORT) && level < 4 && text_width(status.effort) > 0 {
+        line.put(b" ", PLAIN);
+        line.put_text(status.effort, 8, status.ascii, DIM);
+    }
+}
+
+fn is_separator(windows: bool, byte: u8) -> bool {
+    byte == 47 || (windows && byte == 92)
+}
+
+fn trim_separators(windows: bool, path: &[u8]) -> &[u8] {
+    let mut end = path.len();
+    while end > 1 {
+        if !is_separator(windows, byte(path, end - 1)) {
+            break;
+        }
+        end -= 1;
+    }
+    head(path, end)
+}
+
+fn lower(byte: u8) -> u8 {
+    if 65 <= byte && byte <= 90 { byte + 32 } else { byte }
+}
+
+fn same_in_path(windows: bool, one: u8, other: u8) -> bool {
+    one == other
+        || (windows
+            && ((is_separator(windows, one) && is_separator(windows, other)) || lower(one) == lower(other)))
+}
+
+/// The length of the home directory if the path is that or lies inside it, and else 0.
+fn home_length(windows: bool, home: &[u8], path: &[u8]) -> usize {
+    let home = trim_separators(windows, home);
+    if path.len() < home.len() {
+        return 0;
+    }
+    for i in 0..home.len() {
+        if !same_in_path(windows, byte(home, i), byte(path, i)) {
+            return 0;
+        }
+    }
+    if path.len() > home.len() && !is_separator(windows, byte(path, home.len())) {
+        return 0;
+    }
+    home.len()
+}
+
+/// Where the last `count` components of a path start, or 0 if it has fewer.
+fn last_components(windows: bool, path: &[u8], count: u8) -> usize {
+    let mut at = path.len();
+    let mut seen: u8 = 0;
+    while at > 0 {
+        at -= 1;
+        if is_separator(windows, byte(path, at)) {
+            seen = seen.saturating_add(1);
+            if seen == count {
+                return at + 1;
+            }
+        }
+    }
+    0
+}
+
+fn put_profile(line: &mut Line, status: &Status<'_>, level: u8) {
+    if !wants(status, SEGMENT_PROFILE) || level >= 6 {
+        return;
+    }
+    let path = trim_separators(status.windows, status.config);
+    let base = tail(path, last_components(status.windows, path, 1));
+    if same(base, b".claude") {
+        return;
+    }
+    let name = if base.len() > 8 && same(head(base, 8), b".claude-") { tail(base, 8) } else { base };
+    if text_width(name) == 0 {
+        return;
+    }
+    separate(line, level);
+    line.put(b"[", DIM);
+    line.put_text(name, 24, status.ascii, DIM);
+    line.put(b"]", DIM);
+}
+
+fn put_directory(line: &mut Line, status: &Status<'_>, level: u8) {
+    if !wants(status, SEGMENT_CWD) || level >= 11 {
+        return;
+    }
+    let whole = if status.cwd.len() > 0 { status.cwd } else { status.workspace };
+    let path = trim_separators(status.windows, whole);
+    if text_width(path) == 0 {
+        return;
+    }
+    separate(line, level);
+    let home = home_length(status.windows, status.home, path);
+    if level >= 5 {
+        if home > 0 && home == path.len() {
+            line.put(b"~", BLUE);
+            return;
+        }
+        // The root has no last component, so it is shown as it is.
+        let last = tail(path, last_components(status.windows, path, 1));
+        line.put_text(if text_width(last) > 0 { last } else { path }, 40, status.ascii, BLUE);
+        return;
+    }
+    let rest = tail(path, home);
+    let width = text_width(rest);
+    if width <= 39 || (home == 0 && width <= 40) {
+        if home > 0 {
+            line.put(b"~", BLUE);
+        }
+        line.put_text(rest, 40, status.ascii, BLUE);
+        return;
+    }
+    let start = last_components(status.windows, path, 2);
+    if start > 0 {
+        line.put_ellipsis(status.ascii, BLUE);
+        line.put_text(tail(path, start - 1), 64, status.ascii, BLUE);
+    } else {
+        line.put_text(path, 40, status.ascii, BLUE);
+    }
+}
+
+fn put_branch_and_lines(line: &mut Line, status: &Status<'_>, level: u8) {
+    let mut has_branch = false;
+    let has_directory = status.cwd.len() > 0 || status.workspace.len() > 0;
+    if wants(status, SEGMENT_BRANCH) && has_directory && level < 12 && text_width(status.branch) > 0 {
+        separate(line, level);
+        line.put_text(status.branch, if level >= 7 { 16 } else { 48 }, status.ascii, CYAN);
+        has_branch = true;
+    }
+    let removed = if status.has_removed { status.removed } else { 0 };
+    let has_lines = status.has_added && (status.added != 0 || removed != 0);
+    if level < 3 && wants(status, SEGMENT_LINES) && has_lines {
+        if has_branch {
+            line.put(b" ", PLAIN);
+        } else {
+            separate(line, level);
+        }
+        line.put(b"+", GREEN);
+        line.put_number(status.added, GREEN);
+        line.put(b" ", PLAIN);
+        line.put(b"-", RED);
+        line.put_number(removed, RED);
+    }
+}
+
+fn put_elapsed(line: &mut Line, status: &Status<'_>, level: u8) {
+    if wants(status, SEGMENT_ELAPSED) && level < 2 && status.has_duration {
+        separate(line, level);
+        put_duration(line, status.duration / 1000, DIM);
+    }
+}
+
+fn put_version(line: &mut Line, status: &Status<'_>, level: u8) {
+    if wants(status, SEGMENT_VERSION) && level < 1 && text_width(status.version) > 0 {
+        separate(line, level);
+        line.put(b"v", DIM);
+        line.put_text(status.version, 16, status.ascii, DIM);
+    }
+}
+
+fn build(status: &Status<'_>, usage: bool, details: bool, level: u8) -> Line {
+    let mut line = Line::new();
+    if usage {
+        if wants(status, SEGMENT_CONTEXT) {
+            put_usage(&mut line, status, level, b"ctx", status.has_context, status.context);
+        }
+        if wants(status, SEGMENT_FIVE) && status.has_five {
+            put_usage(&mut line, status, level, b"5h", true, status.five);
+            if status.has_five_reset {
+                put_reset(&mut line, status, level, status.five, status.five_reset, FIVE_HOURS);
+            }
+        }
+        if wants(status, SEGMENT_WEEK) && status.has_week {
+            put_usage(&mut line, status, level, b"7d", true, status.week);
+            if status.has_week_reset {
+                put_reset(&mut line, status, level, status.week, status.week_reset, SEVEN_DAYS);
+            }
+        }
+    }
+    if details {
+        put_model(&mut line, status, level);
+        put_profile(&mut line, status, level);
+        put_directory(&mut line, status, level);
+        put_branch_and_lines(&mut line, status, level);
+        put_elapsed(&mut line, status, level);
+        put_version(&mut line, status, level);
+    }
+    line
+}
+
+/// Both markers, with nothing else. `gap` is whether there is room for a space between them.
+fn put_markers_alone(line: &mut Line, status: &Status<'_>, gap: bool) {
+    if status.malformed {
+        line.put(b"!json", RED);
+    }
+    if status.malformed && status.bad_flag {
+        // Without a space, the style is still switched off and on again.
+        line.push(if gap { 32 } else { 0 }, PLAIN);
+    }
+    if status.bad_flag {
+        line.put(b"!flag", RED);
+    }
+}
+
+/// One line, at the first truncation step where it fits. The columns that the error markers need
+/// are set aside first, so they are never cut.
+fn fit_line(status: &Status<'_>, usage: bool, details: bool, most: usize, room: usize) -> Vec<u8>
+    ensures line { specs.IsLine most result }
+    ensures size { length result ≤ room }
+{
+    let mut level: u8 = 0;
+    let mut reserved = 0;
+    while level < LAST_LEVEL {
+        reserved = marker_width(status, details, level);
+        let line = build(status, usage, details, level);
+        if line.width <= most.saturating_sub(reserved) && encode(&line, status.color).len() <= room {
+            break;
+        }
+        level += 1;
+    }
+    reserved = marker_width(status, details, level);
+    let mut line = cut(&build(status, usage, details, level), most.saturating_sub(reserved));
+    if reserved > 0 {
+        let gap = if level >= 15 { 1 } else { 2 };
+        if status.malformed {
+            put_marker(&mut line, b"!json", gap);
+        }
+        if status.bad_flag {
+            put_marker(&mut line, b"!flag", gap);
+        }
+        if line.width > most {
+            line = Line::new();
+            put_markers_alone(&mut line, status, most >= 11);
+        }
+    }
+    finish(&line, status.color, most, room)
+}
+
+fn put_marker(line: &mut Line, marker: &[u8], gap: u8) {
+    if line.width > 0 {
+        line.push(32, PLAIN);
+        if gap > 1 {
+            line.push(32, PLAIN);
+        }
+    }
+    line.put(marker, RED);
+}
+
+fn marker_width(status: &Status<'_>, details: bool, level: u8) -> usize {
+    if !details {
+        return 0;
+    }
+    let each = if level >= 15 { 6 } else { 7 };
+    (if status.malformed { each } else { 0 }) + (if status.bad_flag { each } else { 0 })
+}
+
+/// Whether nothing at all is known.
+fn is_blank(status: &Status<'_>) -> bool {
+    !status.has_context && !status.has_five && !status.has_five_reset && !status.has_week
+        && !status.has_week_reset && !status.has_added && !status.has_removed && !status.has_duration
+        && !status.has_worktree && status.model_name.len() == 0 && status.model_id.len() == 0
+        && status.effort.len() == 0 && status.version.len() == 0 && status.cwd.len() == 0
+        && status.workspace.len() == 0
+}
+
+fn fallback(status: &Status<'_>, most: usize) -> Line {
+    let mut line = Line::new();
+    let markers = if status.bad_flag { 11 } else { 5 };
+    if most >= 11 + markers {
+        line.put(b"ggccstatus", DIM);
+        line.put(b" ", PLAIN);
+    }
+    put_markers_alone(&mut line, status, most >= markers);
+    line
+}
+
+/// How many columns a line may take. The terminal keeps some for itself.
+fn available(columns: u32, padding: u8) -> usize
+    ensures { result ≡ specs.available columns padding }
+{
+    let reserve = 4 + 2 * padding as u32;
+    if columns > reserve + 10 { (columns - reserve) as usize } else { 10 }
+}
+
+/// The status line, or two, each with its newline.
+pub fn render(status: &Status<'_>) -> Vec<u8>
+    ensures lines { specs.IsOutput (specs.available status.now.columns status.now.padding) result }
+    ensures size { length result ≤ 4096 }
+{
+    let most = available(status.columns, status.padding);
+    let mut out;
+    if status.malformed && is_blank(status) {
+        out = finish(&fallback(status, most), status.color, most, ROOM);
+    } else if status.lines >= 2 {
+        out = fit_line(status, true, false, most, ROOM);
+        let second = fit_line(status, false, true, most, (ROOM - 1).saturating_sub(out.len()));
+        if out.len() == 0 {
+            out = second;
+        } else if second.len() > 0 {
+            out.push(10);
+            put_all(&mut out, &second);
+            out.push(10);
+            return out;
+        }
+    } else {
+        out = fit_line(status, true, true, most, ROOM);
+    }
+    if out.len() == 0 {
+        let mut name = Line::new();
+        name.put(b"ggccstatus", PLAIN);
+        out = finish(&name, 0, most, ROOM);
+    }
+    out.push(10);
+    out
+}

@@ -1,0 +1,58 @@
+//! From what was read to what the renderer takes, as `run` of src/main.zig does.
+
+use crate::flags::Options;
+use crate::render::Status;
+use crate::scan::Input;
+
+/// What isn't in the JSON. An empty text is unknown.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub now: u64,
+    pub columns: u32,
+    pub no_color: bool,
+    pub home: &'a [u8],
+    pub config: &'a [u8],
+    pub branch: &'a [u8],
+}
+
+pub fn compose<'a>(input: &'a Input, options: &Options, around: &Around<'a>) -> Status<'a> {
+    Status {
+        malformed: input.malformed,
+        bad_flag: options.bad_flag,
+        ascii: options.ascii,
+        windows: false,
+        has_context: input.context.is_some(),
+        has_five: input.five.is_some(),
+        has_five_reset: input.five_reset.is_some(),
+        has_week: input.week.is_some(),
+        has_week_reset: input.week_reset.is_some(),
+        has_added: input.added.is_some(),
+        has_removed: input.removed.is_some(),
+        has_duration: input.duration.is_some(),
+        has_worktree: input.worktree_branch.bytes.len() > 0,
+        color: if around.no_color { 0 } else { options.color },
+        lines: options.lines,
+        bar: options.bar,
+        padding: options.padding,
+        segments: options.segments,
+        columns: around.columns,
+        context: input.context.unwrap_or(0),
+        five: input.five.unwrap_or(0),
+        week: input.week.unwrap_or(0),
+        five_reset: input.five_reset.unwrap_or(0),
+        week_reset: input.week_reset.unwrap_or(0),
+        now: around.now,
+        added: input.added.unwrap_or(0),
+        removed: input.removed.unwrap_or(0),
+        duration: input.duration.unwrap_or(0),
+        model_name: &input.model_name.bytes,
+        model_id: &input.model_id.bytes,
+        effort: &input.effort.bytes,
+        version: &input.version.bytes,
+        cwd: &input.cwd.bytes,
+        workspace: &input.workspace.bytes,
+        branch: around.branch,
+        home: around.home,
+        config: around.config,
+    }
+}

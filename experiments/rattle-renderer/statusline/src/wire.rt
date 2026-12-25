@@ -1,0 +1,123 @@
+//! The structured input. rattle_oracle.zig's `encodeFrame` writes it. Integers are little-endian.
+
+use crate::render::Status;
+use crate::text::{byte, head, tail};
+
+#[derive(Drop)]
+struct Reader<'a> {
+    rest: &'a [u8],
+    failed: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> &'a [u8] {
+        let rest = self.rest;
+        if count > rest.len() {
+            self.failed = true;
+        }
+        self.rest = tail(rest, count);
+        head(rest, count)
+    }
+
+    fn small(&mut self) -> u8 {
+        byte(self.take(1), 0)
+    }
+
+    fn short(&mut self) -> u16 {
+        let bytes = self.take(2);
+        byte(bytes, 0) as u16 + 256 * byte(bytes, 1) as u16
+    }
+
+    fn word(&mut self) -> u32 {
+        let low = self.short() as u32;
+        let high = self.short() as u32;
+        low + 65536 * high
+    }
+
+    fn long(&mut self) -> u64 {
+        let low = self.word() as u64;
+        let high = self.word() as u64;
+        low + 4294967296 * high
+    }
+
+    fn text(&mut self) -> &'a [u8] {
+        let count = self.short() as usize;
+        self.take(count)
+    }
+}
+
+fn flag(flags: u16, bit: u16) -> bool {
+    flags / bit.max(1) % 2 == 1
+}
+
+/// Reads a frame. A short one, or one with bytes left over, gives nothing.
+pub fn parse(frame: &[u8]) -> Option<Status<'_>> {
+    let mut reader = Reader { rest: frame, failed: false };
+    let flags = reader.short();
+    let color = reader.small();
+    let lines = reader.small();
+    let bar = reader.small();
+    let padding = reader.small();
+    let segments = reader.short();
+    let columns = reader.word();
+    let context = reader.small();
+    let five = reader.small();
+    let week = reader.small();
+    let five_reset = reader.long();
+    let week_reset = reader.long();
+    let now = reader.long();
+    let added = reader.long();
+    let removed = reader.long();
+    let duration = reader.long();
+    let model_name = reader.text();
+    let model_id = reader.text();
+    let effort = reader.text();
+    let version = reader.text();
+    let cwd = reader.text();
+    let workspace = reader.text();
+    let branch = reader.text();
+    let home = reader.text();
+    let config = reader.text();
+    if reader.failed || reader.rest.len() > 0 {
+        return None;
+    }
+    Some(Status {
+        malformed: flag(flags, 1),
+        bad_flag: flag(flags, 2),
+        ascii: flag(flags, 4),
+        windows: flag(flags, 8),
+        has_context: flag(flags, 16),
+        has_five: flag(flags, 32),
+        has_five_reset: flag(flags, 64),
+        has_week: flag(flags, 128),
+        has_week_reset: flag(flags, 256),
+        has_added: flag(flags, 512),
+        has_removed: flag(flags, 1024),
+        has_duration: flag(flags, 2048),
+        has_worktree: flag(flags, 4096),
+        color: color,
+        lines: lines,
+        bar: bar,
+        padding: padding,
+        segments: segments,
+        columns: columns,
+        context: context,
+        five: five,
+        week: week,
+        five_reset: five_reset,
+        week_reset: week_reset,
+        now: now,
+        added: added,
+        removed: removed,
+        duration: duration,
+        model_name: model_name,
+        model_id: model_id,
+        effort: effort,
+        version: version,
+        cwd: cwd,
+        workspace: workspace,
+        branch: branch,
+        home: home,
+        config: config,
+    })
+}

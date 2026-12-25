@@ -1,0 +1,21 @@
+/// The pure work of one status line, done many times over in one process, as rattle_bench.zig does.
+/// Usage: bench COUNT < payload.json   It prints the last line.
+namespace ggcc.bench
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let count = ggcc.flags.number(std.sys.Env.arg_bytes(0) ?? std.bytes.Bytes.new(), 18) ?? 1
+    let data = std.sys.Stdio.read_all_bytes(65536)?
+    let line = std.bytes.Bytes.new()
+    for _ in 0..count {
+        let around = ggcc.render.Around {
+            now: 1796341000,
+            columns: 200,
+            home: std.bytes.Bytes.from_vec(b"/home/user"),
+            config: std.bytes.Bytes.new(),
+            branch: std.bytes.Bytes.from_vec(b"main"),
+        }
+        let input = ggcc.scan.scan(data)
+        line = ggcc.render.render(ggcc.render.Context.new(move input, ggcc.flags.Options {}, move around))
+    }
+    std.sys.Stdio.write_out(line)?
+}

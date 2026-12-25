@@ -1,0 +1,183 @@
+{
+ "host": {
+  "system": "Linux",
+  "release": "7.0.0-44-generic",
+  "machine": "x86_64",
+  "python": "3.14.4"
+ },
+ "fixture": "no-repo-deep.json",
+ "runs": 10000,
+ "cold_runs": 10,
+ "candidates": {
+  "empty": {
+   "size_bytes": 1936,
+   "wrapped_us": {
+    "min": 252.454,
+    "median": 405.6425,
+    "p90": 455.898,
+    "mean": 398.4973855
+   },
+   "direct_us": {
+    "min": 53.03,
+    "median": 94.4675,
+    "p90": 118.112,
+    "mean": 97.10239150000001
+   },
+   "cpu_us": {
+    "min": 35.0,
+    "median": 67.0,
+    "p90": 84.0,
+    "mean": 68.3984
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 12.0,
+    "median": 16.0,
+    "p90": 20.0,
+    "mean": 16.2648
+   },
+   "cold_us": {
+    "min": 79.089,
+    "median": 87.3845,
+    "p90": 116.389,
+    "mean": 89.5626
+   }
+  },
+  "zig": {
+   "size_bytes": 60848,
+   "wrapped_us": {
+    "min": 307.899,
+    "median": 489.1795,
+    "p90": 543.011,
+    "mean": 478.789999
+   },
+   "direct_us": {
+    "min": 112.712,
+    "median": 175.189,
+    "p90": 200.397,
+    "mean": 175.25513759999998
+   },
+   "cpu_us": {
+    "min": 89.0,
+    "median": 159.0,
+    "p90": 177.0,
+    "mean": 153.2117
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 168.0,
+    "median": 168.0,
+    "p90": 172.0,
+    "mean": 168.986
+   },
+   "cold_us": {
+    "min": 160.201,
+    "median": 178.1505,
+    "p90": 189.026,
+    "mean": 175.8346
+   }
+  },
+  "rattle": {
+   "size_bytes": 193576,
+   "wrapped_us": {
+    "min": 345.61,
+    "median": 551.7325,
+    "p90": 605.819,
+    "mean": 534.4790791
+   },
+   "direct_us": {
+    "min": 153.449,
+    "median": 237.6115,
+    "p90": 269.446,
+    "mean": 235.0675813
+   },
+   "cpu_us": {
+    "min": 132.0,
+    "median": 215.0,
+    "p90": 240.0,
+    "mean": 208.6846
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 344.0,
+    "median": 356.0,
+    "p90": 360.0,
+    "mean": 356.4476
+   },
+   "cold_us": {
+    "min": 219.492,
+    "median": 235.4325,
+    "p90": 261.071,
+    "mean": 237.59980000000002
+   }
+  },
+  "blood-static": {
+   "size_bytes": 217176,
+   "wrapped_us": {
+    "min": 350.539,
+    "median": 554.8685,
+    "p90": 612.632,
+    "mean": 539.8871924
+   },
+   "direct_us": {
+    "min": 150.924,
+    "median": 240.312,
+    "p90": 271.971,
+    "mean": 238.77773390000002
+   },
+   "cpu_us": {
+    "min": 121.0,
+    "median": 217.0,
+    "p90": 245.0,
+    "mean": 211.0442
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 260.0,
+    "median": 264.0,
+    "p90": 264.0,
+    "mean": 264.012
+   },
+   "cold_us": {
+    "min": 219.363,
+    "median": 242.0705,
+    "p90": 288.813,
+    "mean": 241.76039999999998
+   }
+  },
+  "blood-default": {
+   "size_bytes": 178360,
+   "wrapped_us": {
+    "min": 468.791,
+    "median": 720.354,
+    "p90": 780.377,
+    "mean": 696.2019938
+   },
+   "direct_us": {
+    "min": 261.412,
+    "median": 393.05899999999997,
+    "p90": 434.056,
+    "mean": 384.7651252
+   },
+   "cpu_us": {
+    "min": 240.0,
+    "median": 371.0,
+    "p90": 406.0,
+    "mean": 359.3935
+   },
+   "cpu_cycles": null,
+   "peak_kb": {
+    "min": 2064.0,
+    "median": 2120.0,
+    "p90": 2124.0,
+    "mean": 2121.1808
+   },
+   "cold_us": {
+    "min": 377.029,
+    "median": 385.204,
+    "p90": 404.781,
+    "mean": 388.5295
+   }
+  }
+ }
+}

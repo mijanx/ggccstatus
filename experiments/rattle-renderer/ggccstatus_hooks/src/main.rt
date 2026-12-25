@@ -1,0 +1,9 @@
+//! The same program for tests: GGCC_TEST_NOW sets its clock.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+#[unconfined]
+fn main() {
+    live::run(live::number(b"GGCC_TEST_NOW"));
+}

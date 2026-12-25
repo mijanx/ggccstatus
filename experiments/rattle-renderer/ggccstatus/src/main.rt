@@ -1,0 +1,9 @@
+//! A status line for Claude Code. It reads the JSON on standard input.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+#[unconfined]
+fn main() {
+    live::run(None);
+}

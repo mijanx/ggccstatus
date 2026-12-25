@@ -1,0 +1,124 @@
+/// The status line as a program: system calls, and little else. A port of src/main.zig.
+/// Its exit status is 0, since Claude Code hides the line of a program that fails.
+namespace ggcc
+
+const HELP: str = """
+    ggccstatus (Blood experiment) - status line for Claude Code. Reads the statusline JSON on stdin.
+
+      --lines=1|2          one line (default), or usage on line 1 and the rest on line 2
+      --color=auto|16|256|true|none
+      --segments=a+b+...   any of: ctx 5h 7d model effort profile cwd branch lines elapsed version
+      --bar=0|4..16        bar width in cells for all three bars (default 8, 0 hides them)
+      --ascii              ASCII bars and symbols (names and paths are shown as they are)
+      --padding=0..8       must match "padding" in the statusLine setting (default 0)
+      --no-git             do not read .git to find the branch
+      --version, --help
+
+    settings.json:  "statusLine": { "type": "command", "command": "/path/to/ggccstatus" }
+
+    """
+
+const MOST_FLAGS: u64 = 32
+const MOST_INPUT: u64 = 65536
+const MOST_WAITS: u64 = 1024
+const MOST_PATH: u64 = 1024
+
+fn print(d: [u8]) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(d)
+}
+
+/// A variable, empty if it isn't set.
+fn variable(name: str) -> std.bytes.Bytes needs { std.sys.Env } {
+    std.sys.Env.var_bytes(name) ?? std.bytes.Bytes.new()
+}
+
+/// One that is too long counts as unset, since a part of it is another directory.
+fn directory(name: str) -> std.bytes.Bytes needs { std.sys.Env } {
+    let value = variable(name)
+    if value.len() > MOST_PATH { value.clear() }
+    value
+}
+
+pub fn number(name: str) -> Option<u64> needs { std.sys.Env } { ggcc.flags.number(variable(name), 18) }
+
+/// The first 64 KiB of the input. The rest is read too, so that the writer never waits.
+fn read_input() -> std.bytes.Bytes needs { std.sys.Stdio, ggcc.git.Sys } {
+    let data = std.bytes.Bytes.with_capacity(MOST_INPUT)
+    let rest = std.bytes.Bytes.new()
+    let waits: u64 = 0
+    while waits <= MOST_WAITS {
+        let room = MOST_INPUT - data.len()
+        let more = try {
+            if room > 0 {
+                std.sys.Stdio.read_in_max(mut data, room)?
+            } else {
+                rest.clear()
+                std.sys.Stdio.read_in_max(mut rest, MOST_INPUT)?
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { break }
+                // The parent may have made it non-blocking. That isn't the end of the input.
+                waits += 1
+                let entry = ggcc.git.Wait { fd: 0, events: 1, revents: 0 }
+                let _ = ggcc.git.Sys.ppoll(mut entry, 1, 0, 0)
+                continue
+            }
+        }
+        if more == 0 { break }
+        waits = 0
+    }
+    data
+}
+
+fn find_branch(input: ggcc.scan.Input, options: ggcc.flags.Options) -> std.bytes.Bytes needs { std.sys.Env, ggcc.git.Sys } {
+    if input.worktree_branch.has() { return input.worktree_branch.bytes.clone() }
+    let none = std.bytes.Bytes.new()
+    if options.no_git || options.segments & ggcc.flags.BRANCH == 0 { return none }
+    let is_cut = if input.cwd.has() { input.cwd.is_cut } else { input.workspace.is_cut }
+    if is_cut || !input.cwd.has() && !input.workspace.has() { return none }
+    let git = variable("GIT_DIR")
+    let ceilings = variable("GIT_CEILING_DIRECTORIES")
+    // Without the whole of these we could look where the user ruled it out.
+    if git.len() > MOST_PATH || ceilings.len() > MOST_PATH { return none }
+    if input.cwd.has() {
+        ggcc.git.find(input.cwd.bytes, git, ceilings)
+    } else {
+        ggcc.git.find(input.workspace.bytes, git, ceilings)
+    }
+}
+
+/// The whole program. A test gives it the time.
+pub fn run(time: Option<u64>) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, ggcc.git.Sys } {
+    let options = ggcc.flags.Options {}
+    let count: u64 = 0
+    while std.sys.Env.arg_bytes(count) is .Some(argument) {
+        count += 1
+        if count > MOST_FLAGS {
+            options.is_bad = true
+            break
+        }
+        match ggcc.flags.apply(mut options, argument) {
+            .Render => {}
+            .Version => return print("ggccstatus 1.1.0-blood-experiment\n"),
+            .Help => return print(HELP),
+        }
+    }
+    // By hand in a terminal, explain instead of waiting for input that never comes.
+    if std.sys.Stdio.is_tty(0) { return print(HELP) }
+    let input = ggcc.scan.scan(read_input())
+    let columns = number("COLUMNS") ?? 80
+    let around = ggcc.render.Around {
+        now: if time is .Some(t) { t.to_i64() } else { std.sys.Clock.wall().ns / 1_000_000_000 },
+        columns: if columns > 0 && columns < 100_000 { columns } else { 80 },
+        no_color: !variable("NO_COLOR").is_empty(),
+        home: directory("HOME"),
+        config: directory("CLAUDE_CONFIG_DIR"),
+        branch: find_branch(input, options),
+    }
+    print(ggcc.render.render(ggcc.render.Context.new(move input, options, move around)))
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    provide { ggcc.git.Sys } { run(.None) }
+}

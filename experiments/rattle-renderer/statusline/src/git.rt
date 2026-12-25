@@ -1,0 +1,164 @@
+//! What git's files and paths say. This follows the pure half of src/git.zig, for Linux: the program reads the
+//! files.
+
+use crate::flags::find;
+use crate::text::{byte, head, same, tail};
+
+pub const LONGEST_PATH: usize = 1024;
+pub const LARGEST_HEAD: usize = 512;
+pub const LARGEST_GIT_FILE: usize = 1024;
+
+const LONGEST_NAME: usize = 128;
+
+fn is_space(byte: u8) -> bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+fn trimmed(text: &[u8]) -> &[u8] {
+    let mut end = text.len();
+    for _i in 0..text.len() {
+        if end == 0 || !is_space(byte(text, end.saturating_sub(1))) {
+            break;
+        }
+        end = end.saturating_sub(1);
+    }
+    let text = head(text, end);
+    let mut start: usize = 0;
+    for _j in 0..text.len() {
+        if start >= text.len() || !is_space(byte(text, start)) {
+            break;
+        }
+        start = start.saturating_add(1);
+    }
+    tail(text, start)
+}
+
+/// What follows a prefix.
+fn after<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    if same(head(text, prefix.len()), prefix) && text.len() >= prefix.len() {
+        Some(tail(text, prefix.len()))
+    } else {
+        None
+    }
+}
+
+fn is_hex(byte: u8) -> bool {
+    (48 <= byte && byte <= 57) || (65 <= byte && byte <= 70) || (97 <= byte && byte <= 102)
+}
+
+/// The branch that a HEAD file names, the start of its commit, or nothing.
+pub fn branch(content: &[u8]) -> &[u8] {
+    if content.len() > LARGEST_HEAD {
+        return b"";
+    }
+    let text = trimmed(content);
+    if let Some(reference) = after(text, b"ref:") {
+        let reference = trimmed(reference);
+        let name = match after(reference, b"refs/heads/") {
+            Some(name) => name,
+            None => reference,
+        };
+        // A repository with reftables has this in place of the branch.
+        if same(name, b".invalid") {
+            return b"";
+        }
+        for &one in name {
+            if is_space(one) {
+                return b"";
+            }
+        }
+        return head_or_all(name, LONGEST_NAME);
+    }
+    if text.len() != 40 && text.len() != 64 {
+        return b"";
+    }
+    for &one in text {
+        if !is_hex(one) {
+            return b"";
+        }
+    }
+    head(text, 7)
+}
+
+fn head_or_all(text: &[u8], most: usize) -> &[u8] {
+    if text.len() > most { head(text, most) } else { text }
+}
+
+/// The git directory that a `.git` file names, or nothing.
+pub fn named_directory(content: &[u8]) -> &[u8] {
+    if content.len() > LARGEST_GIT_FILE {
+        return b"";
+    }
+    match after(trimmed(content), b"gitdir:") {
+        Some(target) => trimmed(target),
+        None => b"",
+    }
+}
+
+pub fn is_absolute(path: &[u8]) -> bool {
+    path.len() > 0 && byte(path, 0) == 47
+}
+
+/// Without the slashes at the end, but for the root's.
+pub fn without_slashes(path: &[u8]) -> &[u8] {
+    let mut end = path.len();
+    for _i in 0..path.len() {
+        if end <= 1 || byte(path, end.saturating_sub(1)) != 47 {
+            break;
+        }
+        end = end.saturating_sub(1);
+    }
+    head(path, end)
+}
+
+/// The directory above, or nothing for the root.
+pub fn parent(path: &[u8]) -> &[u8] {
+    if path.len() <= 1 {
+        return b"";
+    }
+    let mut end = path.len();
+    for _i in 0..path.len() {
+        if end <= 1 || byte(path, end.saturating_sub(1)) == 47 {
+            break;
+        }
+        end = end.saturating_sub(1);
+    }
+    if end <= 1 { head(path, 1) } else { without_slashes(head(path, end.saturating_sub(1))) }
+}
+
+/// Whether a list from GIT_CEILING_DIRECTORIES has this directory.
+pub fn is_ceiling(list: &[u8], directory: &[u8]) -> bool {
+    let mut rest = list;
+    for _i in 0..=list.len() {
+        let end = find(rest, 58);
+        let entry = head(rest, end);
+        if is_absolute(entry) && same(without_slashes(entry), directory) {
+            return true;
+        }
+        if end == rest.len() {
+            return false;
+        }
+        rest = tail(rest, end.saturating_add(1));
+    }
+    false
+}
+
+/// A name inside a directory, or nothing if that is too long.
+pub fn join(directory: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut path: Vec<u8> = Vec::new();
+    let has_slash = directory.len() > 0 && byte(directory, directory.len().saturating_sub(1)) == 47;
+    let size = directory.len().saturating_add(name.len()).saturating_add(if has_slash { 0 } else { 1 });
+    if size > LONGEST_PATH {
+        return path;
+    }
+    for &one in directory {
+        path.push(one);
+    }
+    if !has_slash {
+        path.push(47);
+    }
+    for &one in name {
+        path.push(one);
+    }
+    path
+}

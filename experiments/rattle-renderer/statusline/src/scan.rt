@@ -1,0 +1,745 @@
+//! The fields that the status line needs, from Claude Code's JSON. This follows src/scan.zig: one pass,
+//! anything unknown is skipped by its brackets, and what was read before an error is kept.
+//!
+//! Each loop runs at most once for each byte of the input, so nothing here can hang.
+
+use std::num::MaybeNan;
+use std::num::casts::FloatCast;
+use crate::text::{byte, head, same, tail};
+
+/// A string of the input. One that is longer than its limit is cut between characters.
+#[derive(Drop)]
+pub struct Text {
+    pub bytes: Vec<u8>,
+    pub is_cut: bool,
+}
+
+impl Text {
+    fn new() -> Text {
+        Text { bytes: Vec::new(), is_cut: false }
+    }
+
+    /// Appends all of these bytes, or nothing more from here on.
+    fn add(&mut self, bytes: &[u8], most: usize) {
+        if self.is_cut || bytes.len() > most.saturating_sub(self.bytes.len()) {
+            self.is_cut = true;
+            return;
+        }
+        for &one in bytes {
+            self.bytes.push(one);
+        }
+    }
+
+    fn add_code(&mut self, code: u32, most: usize) {
+        let (first, second, third, fourth) = (code / 262144, code / 4096 % 64, code / 64 % 64, code % 64);
+        if code < 0x80 {
+            self.add(&[low(code)], most);
+        } else if code < 0x800 {
+            self.add(&[low(192 + code / 64 % 32), low(128 + fourth)], most);
+        } else if code < 0x10000 {
+            self.add(&[low(224 + code / 4096 % 16), low(128 + third), low(128 + fourth)], most);
+        } else {
+            self.add(&[low(240 + first % 8), low(128 + second), low(128 + third), low(128 + fourth)], most);
+        }
+    }
+}
+
+fn low(number: u32) -> u8 {
+    (number % 256) as u8
+}
+
+#[derive(Drop)]
+pub struct Input {
+    pub malformed: bool,
+    pub context: Option<u8>,
+    pub five: Option<u8>,
+    pub five_reset: Option<u64>,
+    pub week: Option<u8>,
+    pub week_reset: Option<u64>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+    pub duration: Option<u64>,
+    pub model_name: Text,
+    pub model_id: Text,
+    pub effort: Text,
+    pub version: Text,
+    pub cwd: Text,
+    pub workspace: Text,
+    pub worktree_branch: Text,
+}
+
+const DEEPEST: usize = 16;
+
+/// What `peek` gives at the end.
+const END: u16 = 256;
+
+const QUOTE: u16 = 34;
+const BACKSLASH: u16 = 92;
+
+#[derive(Drop)]
+struct Scanner<'a> {
+    data: &'a [u8],
+    at: usize,
+    failed: bool,
+}
+
+type Number = MaybeNan<f64>;
+
+fn is_space(byte: u16) -> bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+/// What may follow a number or a word.
+fn is_delimiter(byte: u16) -> bool {
+    is_space(byte) || byte == 44 || byte == 125 || byte == 93
+}
+
+fn is_digit(byte: u16) -> bool {
+    48 <= byte && byte <= 57
+}
+
+impl<'a> Scanner<'a> {
+    fn peek(&self) -> u16 {
+        if self.at < self.data.len() { byte(self.data, self.at) as u16 } else { END }
+    }
+
+    fn step(&mut self) {
+        self.at = self.at.saturating_add(1);
+    }
+
+    fn next(&mut self) -> u16 {
+        let byte = self.peek();
+        self.step();
+        byte
+    }
+
+    fn skip_space(&mut self) {
+        for _i in 0..self.data.len() {
+            if !is_space(self.peek()) {
+                return;
+            }
+            self.step();
+        }
+    }
+
+    fn expect(&mut self, wanted: u16) {
+        if self.peek() == wanted {
+            self.step();
+        } else {
+            self.failed = true;
+        }
+    }
+
+    /// A string's bytes as they are written. No name that we look for has an escape.
+    fn raw_string(&mut self) -> &'a [u8] {
+        self.expect(QUOTE);
+        let start = self.at;
+        if !self.failed {
+            for _i in 0..self.data.len() {
+                let byte = self.next();
+                if byte == QUOTE {
+                    return head(tail(self.data, start), self.at.saturating_sub(start).saturating_sub(1));
+                }
+                if byte == END || (byte == BACKSLASH && self.next() == END) {
+                    break;
+                }
+            }
+        }
+        self.failed = true;
+        b""
+    }
+
+    /// Skips a value. It counts brackets, and isn't strict about what is between them.
+    fn skip_value(&mut self, depth: usize) {
+        self.skip_space();
+        let first = self.peek();
+        if first == QUOTE {
+            self.raw_string();
+        } else if first == 123 || first == 91 {
+            self.skip_brackets(depth);
+        } else {
+            self.skip_word();
+        }
+    }
+
+    fn skip_brackets(&mut self, depth: usize) {
+        let mut nest = depth;
+        for _i in 0..self.data.len() {
+            let byte = self.peek();
+            if byte == QUOTE {
+                self.raw_string();
+                if self.failed {
+                    return;
+                }
+                continue;
+            }
+            self.step();
+            if byte == END {
+                break;
+            }
+            if byte == 123 || byte == 91 {
+                if nest >= DEEPEST {
+                    break;
+                }
+                nest = nest.saturating_add(1);
+            } else if byte == 125 || byte == 93 {
+                nest = nest.saturating_sub(1);
+                if nest <= depth {
+                    return;
+                }
+            }
+        }
+        self.failed = true;
+    }
+
+    fn skip_word(&mut self) {
+        let start = self.at;
+        for _i in 0..self.data.len() {
+            let byte = self.peek();
+            if byte == END || is_delimiter(byte) {
+                break;
+            }
+            if byte == QUOTE || byte == 123 || byte == 91 || byte == 58 {
+                self.failed = true;
+                return;
+            }
+            self.step();
+        }
+        if self.at == start {
+            self.failed = true;
+        }
+    }
+
+    /// A number, or nothing if the value is something else.
+    fn number(&mut self, depth: usize) -> Option<Number> {
+        self.skip_space();
+        let is_negative = self.peek() == 45;
+        if !is_negative && !is_digit(self.peek()) {
+            self.skip_value(depth);
+            return None;
+        }
+        if is_negative {
+            self.step();
+        }
+        let mut digits = Digits { value: 0, count: 0, power: 0 };
+        if self.digits(&mut digits, false) == 0 {
+            self.failed = true;
+            return None;
+        }
+        if self.peek() == 46 {
+            self.step();
+            if self.digits(&mut digits, true) == 0 {
+                self.failed = true;
+                return None;
+            }
+        }
+        if self.peek() == 101 || self.peek() == 69 {
+            self.step();
+            self.exponent(&mut digits);
+        }
+        if self.failed || !(self.peek() == END || is_delimiter(self.peek())) {
+            self.failed = true;
+            return None;
+        }
+        let value = scaled(digits.value, digits.power);
+        Some(if is_negative { -value } else { value })
+    }
+
+    /// Up to 19 significant digits count, and the rest only move the decimal point.
+    fn digits(&mut self, digits: &mut Digits, is_fraction: bool) -> usize {
+        let mut read: usize = 0;
+        for _i in 0..self.data.len() {
+            let byte = self.peek();
+            if !is_digit(byte) {
+                break;
+            }
+            if digits.count < 19 {
+                digits.value = digits.value.wrapping_mul(10).wrapping_add((byte as u64).wrapping_sub(48));
+                if digits.value != 0 {
+                    digits.count = digits.count.saturating_add(1);
+                }
+                if is_fraction {
+                    digits.power = digits.power.saturating_sub(1);
+                }
+            } else if !is_fraction {
+                digits.power = digits.power.saturating_add(1);
+            }
+            read = read.saturating_add(1);
+            self.step();
+        }
+        read
+    }
+
+    fn exponent(&mut self, digits: &mut Digits) {
+        let sign = self.peek();
+        if sign == 43 || sign == 45 {
+            self.step();
+        }
+        let mut power: i32 = 0;
+        let mut read: usize = 0;
+        for _i in 0..self.data.len() {
+            let byte = self.peek();
+            if !is_digit(byte) {
+                break;
+            }
+            if power < 100_000 {
+                power = power.wrapping_mul(10).wrapping_add((byte as i32).wrapping_sub(48));
+            }
+            read = read.saturating_add(1);
+            self.step();
+        }
+        if read == 0 {
+            self.failed = true;
+        }
+        digits.power = if sign == 45 { digits.power.saturating_sub(power) } else { digits.power.saturating_add(power) };
+    }
+
+    /// A string's text, or nothing if the value is something else.
+    fn string(&mut self, depth: usize, most: usize) -> Text {
+        let mut text = Text::new();
+        self.skip_space();
+        if self.peek() != QUOTE {
+            self.skip_value(depth);
+            return text;
+        }
+        self.step();
+        for _i in 0..self.data.len() {
+            let start = self.at;
+            let byte = self.next();
+            if byte == QUOTE {
+                return text;
+            }
+            if byte == END {
+                break;
+            }
+            if byte == BACKSLASH {
+                let code = self.escape();
+                if self.failed {
+                    break;
+                }
+                text.add_code(code, most);
+            } else {
+                // One whole character. A stray byte is copied too, and the renderer replaces it.
+                let size = character_size(byte);
+                for _j in 1..size {
+                    let more = self.peek();
+                    if more < 128 || more >= 192 {
+                        break;
+                    }
+                    self.step();
+                }
+                text.add(head(tail(self.data, start), self.at.saturating_sub(start)), most);
+            }
+        }
+        self.failed = true;
+        Text::new()
+    }
+
+    fn escape(&mut self) -> u32 {
+        let byte = self.next();
+        if byte == QUOTE || byte == BACKSLASH || byte == 47 {
+            byte as u32
+        } else if byte == 98 {
+            8
+        } else if byte == 102 {
+            12
+        } else if byte == 110 {
+            10
+        } else if byte == 114 {
+            13
+        } else if byte == 116 {
+            9
+        } else if byte == 117 {
+            self.unicode_escape()
+        } else {
+            self.failed = true;
+            0
+        }
+    }
+
+    /// The character of a `\uXXXX`, or of two that make a surrogate pair. A lone surrogate is U+FFFD.
+    fn unicode_escape(&mut self) -> u32 {
+        let high = self.four_digits();
+        if high < 0xD800 || high >= 0xE000 {
+            return high;
+        }
+        if high < 0xDC00 && self.data.len().saturating_sub(self.at) >= 6 {
+            let start = self.at;
+            if self.next() == BACKSLASH && self.next() == 117 {
+                let second = self.four_digits();
+                if self.failed {
+                    return 0;
+                }
+                if 0xDC00 <= second && second < 0xE000 {
+                    return ((high % 1024) * 1024 + second % 1024).wrapping_add(0x10000);
+                }
+            }
+            self.at = start;
+        }
+        0xFFFD
+    }
+
+    fn four_digits(&mut self) -> u32
+        ensures { result < 65536 }
+    {
+        let first = self.hex_digit();
+        let second = self.hex_digit();
+        let third = self.hex_digit();
+        let fourth = self.hex_digit();
+        ((first * 16 + second) * 16 + third) * 16 + fourth
+    }
+
+    fn hex_digit(&mut self) -> u32
+        ensures { result < 16 }
+    {
+        let byte = self.next() as u32;
+        if 48 <= byte && byte <= 57 {
+            byte - 48
+        } else if 97 <= byte && byte <= 102 {
+            byte - 87
+        } else if 65 <= byte && byte <= 70 {
+            byte - 55
+        } else {
+            self.failed = true;
+            0
+        }
+    }
+
+    // ---- Objects
+
+    /// Goes into an object, and returns whether it has a member. Another value is skipped.
+    fn open(&mut self, depth: usize) -> bool {
+        self.skip_space();
+        if self.peek() != 123 {
+            self.skip_value(depth);
+            return false;
+        }
+        self.step();
+        self.skip_space();
+        if self.peek() == 125 {
+            self.step();
+            return false;
+        }
+        true
+    }
+
+    /// The next member's name. What comes next is its value.
+    fn name(&mut self) -> &'a [u8] {
+        self.skip_space();
+        let name = self.raw_string();
+        self.skip_space();
+        if !self.failed {
+            self.expect(58);
+        }
+        self.skip_space();
+        name
+    }
+
+    /// Goes past a member's end, and returns whether another follows.
+    fn more(&mut self) -> bool {
+        if self.failed {
+            return false;
+        }
+        self.skip_space();
+        let byte = self.next();
+        if byte != 44 && byte != 125 {
+            self.failed = true;
+        }
+        byte == 44
+    }
+
+    // ---- What the status line needs
+
+    fn percentage(&mut self, depth: usize, old: Option<u8>) -> Option<u8> {
+        let number = self.number(depth);
+        if self.failed { old } else { to_percentage(number) }
+    }
+
+    fn count(&mut self, depth: usize, old: Option<u64>) -> Option<u64> {
+        let number = self.number(depth);
+        if self.failed { old } else { to_count(number) }
+    }
+
+    /// The members of one of the limits.
+    fn window(&mut self) -> (Option<u8>, Option<u64>) {
+        let mut percentage = None;
+        let mut reset = None;
+        let mut going = self.open(2);
+        for _i in 0..self.data.len() {
+            if !going {
+                break;
+            }
+            let name = self.name();
+            if self.failed {
+                break;
+            }
+            if same(name, b"used_percentage") {
+                percentage = self.percentage(3, percentage);
+            } else if same(name, b"resets_at") {
+                let number = self.number(3);
+                if !self.failed {
+                    reset = to_time(number);
+                }
+            } else {
+                self.skip_value(3);
+            }
+            going = self.more();
+        }
+        (percentage, reset)
+    }
+
+    fn section(&mut self, input: &mut Input, section: Section) {
+        let mut going = self.open(1);
+        for _i in 0..self.data.len() {
+            if !going {
+                break;
+            }
+            let name = self.name();
+            if self.failed {
+                break;
+            }
+            self.section_member(input, section, name);
+            going = self.more();
+        }
+    }
+
+    fn section_member(&mut self, input: &mut Input, section: Section, name: &[u8]) {
+        match section {
+            Section::Model => {
+                if same(name, b"display_name") {
+                    input.model_name = self.string(2, 48);
+                } else if same(name, b"id") {
+                    input.model_id = self.string(2, 48);
+                } else {
+                    self.skip_value(2);
+                }
+            }
+            Section::Effort => {
+                if same(name, b"level") {
+                    input.effort = self.string(2, 8);
+                } else {
+                    self.skip_value(2);
+                }
+            }
+            Section::Workspace => {
+                if same(name, b"current_dir") {
+                    input.workspace = self.string(2, 1024);
+                } else {
+                    self.skip_value(2);
+                }
+            }
+            Section::Worktree => {
+                if same(name, b"branch") {
+                    input.worktree_branch = self.string(2, 128);
+                } else {
+                    self.skip_value(2);
+                }
+            }
+            Section::Cost => {
+                if same(name, b"total_lines_added") {
+                    input.added = self.count(2, input.added);
+                } else if same(name, b"total_lines_removed") {
+                    input.removed = self.count(2, input.removed);
+                } else if same(name, b"total_duration_ms") {
+                    input.duration = self.count(2, input.duration);
+                } else {
+                    self.skip_value(2);
+                }
+            }
+            Section::Context => {
+                if same(name, b"used_percentage") {
+                    input.context = self.percentage(2, input.context);
+                } else {
+                    self.skip_value(2);
+                }
+            }
+            Section::Limits => {
+                if same(name, b"five_hour") {
+                    (input.five, input.five_reset) = self.window();
+                } else if same(name, b"seven_day") {
+                    (input.week, input.week_reset) = self.window();
+                } else {
+                    self.skip_value(2);
+                }
+            }
+        }
+    }
+
+    /// A member of the whole document. The last of two with one name counts, even if it is null.
+    fn member(&mut self, input: &mut Input, name: &[u8]) {
+        if same(name, b"cwd") {
+            input.cwd = self.string(1, 1024);
+        } else if same(name, b"version") {
+            input.version = self.string(1, 24);
+        } else if same(name, b"model") {
+            input.model_name = Text::new();
+            input.model_id = Text::new();
+            self.section(input, Section::Model);
+        } else if same(name, b"effort") {
+            input.effort = Text::new();
+            self.section(input, Section::Effort);
+        } else if same(name, b"workspace") {
+            input.workspace = Text::new();
+            self.section(input, Section::Workspace);
+        } else if same(name, b"worktree") {
+            input.worktree_branch = Text::new();
+            self.section(input, Section::Worktree);
+        } else if same(name, b"cost") {
+            input.added = None;
+            input.removed = None;
+            input.duration = None;
+            self.section(input, Section::Cost);
+        } else if same(name, b"context_window") {
+            input.context = None;
+            self.section(input, Section::Context);
+        } else if same(name, b"rate_limits") {
+            input.five = None;
+            input.five_reset = None;
+            input.week = None;
+            input.week_reset = None;
+            self.section(input, Section::Limits);
+        } else {
+            self.skip_value(1);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Section {
+    Model,
+    Effort,
+    Workspace,
+    Worktree,
+    Cost,
+    Context,
+    Limits,
+}
+
+/// `value * 10 ^ power`, from at most 19 significant digits, of which `count` are read.
+#[derive(Clone, Copy)]
+struct Digits {
+    value: u64,
+    count: u8,
+    power: i32,
+}
+
+fn character_size(first: u16) -> usize {
+    if first < 0xC0 || first >= 0xF8 {
+        1
+    } else if first < 0xE0 {
+        2
+    } else if first < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+const POWERS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+    1e20, 1e21, 1e22,
+];
+
+fn power_of_ten(power: usize) -> Number {
+    MaybeNan::new(if power < 23 { POWERS[power] } else { 1e22 })
+}
+
+/// The nearest float, if the value is below 2^53 and the power within 22 of zero.
+fn scaled(value: u64, power: i32) -> Number {
+    let mut number: Number = value.cast();
+    if value == 0 || power < -400 {
+        return MaybeNan::new(0.0);
+    }
+    if power > 400 {
+        return MaybeNan::new(f64::INFINITY);
+    }
+    let mut left = power;
+    for _i in 0..20 {
+        if left > 22 {
+            number = number * power_of_ten(22);
+            left = left.saturating_sub(22);
+        } else if left < -22 {
+            number = number / power_of_ten(22);
+            left = left.saturating_add(22);
+        }
+    }
+    let size = left.unsigned_abs() as usize;
+    if left >= 0 { number * power_of_ten(size) } else { number / power_of_ten(size) }
+}
+
+fn rounded(number: Number) -> u64 {
+    (number + MaybeNan::new(0.5)).cast()
+}
+
+fn to_percentage(number: Option<Number>) -> Option<u8> {
+    let number = number?;
+    if !(number >= MaybeNan::new(0.0)) || number >= MaybeNan::new(f64::INFINITY) {
+        return None;
+    }
+    if number >= MaybeNan::new(100.0) {
+        return Some(100);
+    }
+    Some(rounded(number).min(100) as u8)
+}
+
+fn to_count(number: Option<Number>) -> Option<u64> {
+    let number = number?;
+    if !(number >= MaybeNan::new(0.0)) || number > MaybeNan::new(1e15) {
+        return None;
+    }
+    Some(rounded(number))
+}
+
+fn to_time(number: Option<Number>) -> Option<u64> {
+    let number = number?;
+    if !(number > MaybeNan::new(0.0)) || number > MaybeNan::new(1e12) {
+        return None;
+    }
+    Some(rounded(number))
+}
+
+/// Reads a document. A malformed one still gives the fields before its error.
+pub fn scan(data: &[u8]) -> Input {
+    let mut input = Input {
+        malformed: false,
+        context: None,
+        five: None,
+        five_reset: None,
+        week: None,
+        week_reset: None,
+        added: None,
+        removed: None,
+        duration: None,
+        model_name: Text::new(),
+        model_id: Text::new(),
+        effort: Text::new(),
+        version: Text::new(),
+        cwd: Text::new(),
+        workspace: Text::new(),
+        worktree_branch: Text::new(),
+    };
+    let mut scanner = Scanner { data: data, at: 0, failed: false };
+    if same(head(data, 3), b"\xEF\xBB\xBF") {
+        scanner.at = 3;
+    }
+    scanner.skip_space();
+    if scanner.peek() != 123 {
+        input.malformed = true;
+        return input;
+    }
+    let mut going = scanner.open(0);
+    for _i in 0..data.len() {
+        if !going {
+            break;
+        }
+        let name = scanner.name();
+        if scanner.failed {
+            break;
+        }
+        scanner.member(&mut input, name);
+        going = scanner.more();
+    }
+    scanner.skip_space();
+    input.malformed = scanner.failed || scanner.peek() != END;
+    input
+}

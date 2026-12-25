@@ -1,0 +1,178 @@
+//! Command-line flags. This follows src/flags.zig: nothing fails, and a flag or a value that is unknown keeps
+//! the default and shows the `!flag` marker.
+
+use crate::text::{byte, head, same, tail};
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub lines: u8,
+    /// 0 for none, 1 for 16 colours, 2 for 256 and 3 for truecolor.
+    pub color: u8,
+    pub segments: u16,
+    pub bar: u8,
+    pub ascii: bool,
+    pub padding: u8,
+    pub no_git: bool,
+    pub bad_flag: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    Render,
+    Version,
+    Help,
+}
+
+pub const BRANCH: u16 = 128;
+
+const LONGEST: usize = 128;
+
+pub fn defaults() -> Options {
+    Options { lines: 1, color: 1, segments: 2047, bar: 8, ascii: false, padding: 0, no_git: false, bad_flag: false }
+}
+
+/// A decimal number of at most `most` digits.
+pub fn number(text: &[u8], most: usize) -> Option<u64> {
+    if text.len() == 0 || text.len() > most {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &digit in text {
+        if digit < 48 || digit > 57 {
+            return None;
+        }
+        value = value.wrapping_mul(10).wrapping_add((digit as u64).wrapping_sub(48));
+    }
+    Some(value)
+}
+
+/// Where a byte first is, or the length.
+pub(crate) fn find(text: &[u8], wanted: u8) -> usize {
+    for i in 0..text.len() {
+        if byte(text, i) == wanted {
+            return i;
+        }
+    }
+    text.len()
+}
+
+fn segment(name: &[u8]) -> u16 {
+    if same(name, b"ctx") {
+        1
+    } else if same(name, b"5h") {
+        2
+    } else if same(name, b"7d") {
+        4
+    } else if same(name, b"model") {
+        8
+    } else if same(name, b"effort") {
+        16
+    } else if same(name, b"profile") {
+        32
+    } else if same(name, b"cwd") {
+        64
+    } else if same(name, b"branch") {
+        BRANCH
+    } else if same(name, b"lines") {
+        256
+    } else if same(name, b"elapsed") {
+        512
+    } else if same(name, b"version") {
+        1024
+    } else {
+        0
+    }
+}
+
+/// The segments of `a+b+c`, or 0 if one is unknown.
+fn segments(list: &[u8]) -> u16 {
+    let mut rest = list;
+    let mut all: u16 = 0;
+    for _i in 0..=list.len() {
+        let end = find(rest, 43);
+        let one = segment(head(rest, end));
+        if one == 0 {
+            return 0;
+        }
+        all = all | one;
+        if end == rest.len() {
+            return all;
+        }
+        rest = tail(rest, end.saturating_add(1));
+    }
+    0
+}
+
+fn color(name: &[u8]) -> Option<u8> {
+    if same(name, b"auto") || same(name, b"16") {
+        Some(1)
+    } else if same(name, b"256") {
+        Some(2)
+    } else if same(name, b"true") {
+        Some(3)
+    } else if same(name, b"none") {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Applies an argument that isn't the program's name.
+pub fn apply(options: &mut Options, argument: &[u8]) -> Action {
+    if argument.len() < 3 || argument.len() > LONGEST || !same(head(argument, 2), b"--") {
+        options.bad_flag = true;
+        return Action::Render;
+    }
+    let body = tail(argument, 2);
+    let end = find(body, 61);
+    let name = head(body, end);
+    if end == body.len() {
+        if same(name, b"ascii") {
+            options.ascii = true;
+        } else if same(name, b"no-git") {
+            options.no_git = true;
+        } else if same(name, b"version") {
+            return Action::Version;
+        } else if same(name, b"help") {
+            return Action::Help;
+        } else {
+            options.bad_flag = true;
+        }
+        return Action::Render;
+    }
+    let value = tail(body, end.saturating_add(1));
+    let mut good = false;
+    if same(name, b"lines") {
+        if same(value, b"1") || same(value, b"2") {
+            options.lines = if same(value, b"2") { 2 } else { 1 };
+            good = true;
+        }
+    } else if same(name, b"color") {
+        if let Some(mode) = color(value) {
+            options.color = mode;
+            good = true;
+        }
+    } else if same(name, b"segments") {
+        let chosen = segments(value);
+        if chosen != 0 {
+            options.segments = chosen;
+            good = true;
+        }
+    } else if same(name, b"bar") {
+        let cells = number(value, 4).unwrap_or(1);
+        if cells == 0 || (4 <= cells && cells <= 16) {
+            options.bar = (cells % 256) as u8;
+            good = true;
+        }
+    } else if same(name, b"padding") {
+        let padding = number(value, 4).unwrap_or(9);
+        if padding <= 8 {
+            options.padding = (padding % 256) as u8;
+            good = true;
+        }
+    }
+    if !good {
+        options.bad_flag = true;
+    }
+    Action::Render
+}

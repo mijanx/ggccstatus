@@ -1,0 +1,131 @@
+//! Bytes in: UTF-8 decoding of untrusted text, and slices that need no bounds proof.
+
+use crate::tables;
+
+/// The byte at an index, or 0 past the end.
+pub(crate) fn byte(text: &[u8], index: usize) -> u8 {
+    if index < text.len() { text[index] } else { 0 }
+}
+
+/// What is left after the first `count` bytes.
+pub(crate) fn tail(text: &[u8], count: usize) -> &[u8] {
+    if count <= text.len() { text.split_at(count).1 } else { text }
+}
+
+/// The first `count` bytes.
+pub(crate) fn head(text: &[u8], count: usize) -> &[u8] {
+    if count <= text.len() { text.split_at(count).0 } else { text }
+}
+
+pub(crate) fn same(one: &[u8], other: &[u8]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    for i in 0..one.len() {
+        if byte(one, i) != byte(other, i) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn in_table(code: u32, table: &[(u32, u32)]) -> bool
+    ensures { result ≡ specs.in_table code table.now }
+{
+    for range in table {
+        if range.0 <= code && code <= range.1 {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_unsafe(code: u32) -> bool
+    ensures { result ≡ specs.is_unsafe code }
+{
+    in_table(code, &tables::UNSAFE) || code > 0x10FFFF
+}
+
+/// How many columns a character takes.
+pub(crate) fn char_width(code: u32) -> usize
+    ensures { result ≡ specs.char_width code }
+{
+    if in_table(code, &tables::NARROW) {
+        0
+    } else if in_table(code, &tables::WIDE) {
+        2
+    } else {
+        1
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Decoded {
+    pub(crate) code: u32,
+    pub(crate) len: usize,
+}
+
+const REPLACEMENT: Decoded = Decoded { code: 0xFFFD, len: 1 };
+
+fn is_continuation(byte: u8) -> bool
+    ensures { result ≡ true → (128 ≤ byte) × (byte < 192) }
+{
+    128 <= byte && byte < 192
+}
+
+/// The first character. A sequence that is not UTF-8 gives U+FFFD, and takes one byte.
+pub(crate) fn decode(text: &[u8]) -> Decoded
+    ensures { (1 ≤ result.len) × (result.len ≤ 4) }
+{
+    let first = byte(text, 0) as u32;
+    if first < 0x80 {
+        return Decoded { code: first, len: 1 };
+    }
+    let second = byte(text, 1);
+    if first < 0xC0 || !is_continuation(second) {
+        return REPLACEMENT;
+    }
+    let second = second as u32 - 0x80;
+    if first < 0xE0 {
+        let code = (first - 0xC0) * 64 + second;
+        return if code < 0x80 { REPLACEMENT } else { Decoded { code: code, len: 2 } };
+    }
+    let third = byte(text, 2);
+    if !is_continuation(third) {
+        return REPLACEMENT;
+    }
+    let third = third as u32 - 0x80;
+    if first < 0xF0 {
+        let code = ((first - 0xE0) * 64 + second) * 64 + third;
+        return if code < 0x800 || (0xD800 <= code && code < 0xE000) {
+            REPLACEMENT
+        } else {
+            Decoded { code: code, len: 3 }
+        };
+    }
+    let fourth = byte(text, 3);
+    if first >= 0xF8 || !is_continuation(fourth) {
+        return REPLACEMENT;
+    }
+    let code = (((first - 0xF0) * 64 + second) * 64 + third) * 64 + (fourth as u32 - 0x80);
+    if code < 0x10000 || code > 0x10FFFF { REPLACEMENT } else { Decoded { code: code, len: 4 } }
+}
+
+/// Whether text has a character that is never shown, or that is no character.
+pub(crate) fn is_hidden(code: u32) -> bool {
+    code == 0 || is_unsafe(code)
+}
+
+/// How many columns untrusted text takes once its unsafe characters are gone.
+pub(crate) fn text_width(text: &[u8]) -> usize {
+    let mut width: usize = 0;
+    let mut at: usize = 0;
+    while at < text.len() {
+        let next = decode(tail(text, at));
+        at = at.saturating_add(next.len);
+        if !is_hidden(next.code) {
+            width = width.saturating_add(char_width(next.code));
+        }
+    }
+    width
+}

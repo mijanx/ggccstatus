@@ -1,0 +1,231 @@
+//! A line under construction, and the only way from there to bytes.
+
+use crate::text::{char_width, decode, is_hidden, is_unsafe, tail, text_width};
+
+pub(crate) const PLAIN: u8 = 0;
+pub(crate) const DIM: u8 = 1;
+pub(crate) const GREEN: u8 = 2;
+pub(crate) const YELLOW: u8 = 3;
+pub(crate) const RED: u8 = 4;
+pub(crate) const BOLD: u8 = 5;
+pub(crate) const BLUE: u8 = 6;
+pub(crate) const CYAN: u8 = 7;
+
+/// More than any terminal is wide. It keeps the count of columns from overflowing.
+const WIDEST: usize = 1_000_000;
+
+/// One character and its style. Code 0 is no character: it only switches the style.
+#[derive(Clone, Copy)]
+pub(crate) struct Cell {
+    pub(crate) code: u32,
+    pub(crate) style: u8,
+}
+
+#[derive(Drop)]
+pub(crate) struct Line {
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) width: usize,
+    ghost measured: { width ≡ specs.width cells },
+    ghost clean: { specs.is_clean_cells cells ≡ true },
+    ghost bounded: { width ≤ 1000002 },
+}
+
+impl Line {
+    pub(crate) fn new() -> Line
+        ensures { result.cells ≡ [] }
+    {
+        Line { cells: Vec::new(), width: 0 }
+    }
+
+    /// Appends a character, unless it is unsafe. Every character of the output comes through here.
+    pub(crate) fn push(&mut self, code: u32, style: u8)
+        ensures { self.new.width ≤ self.old.width + specs.char_width code }
+    {
+        if is_unsafe(code) || self.width > WIDEST {
+            return;
+        }
+        self.width += char_width(code);
+        self.cells.push(Cell { code: code, style: style });
+    }
+
+    /// Appends text of our own.
+    pub(crate) fn put(&mut self, text: &[u8], style: u8) {
+        for &byte in text {
+            self.push(byte as u32, style);
+        }
+    }
+
+    /// Appends untrusted text in at most `most` columns, with an ellipsis if it is cut.
+    pub(crate) fn put_text(&mut self, text: &[u8], most: usize, ascii: bool, style: u8) {
+        let fits = text_width(text) <= most;
+        let limit = if fits { most } else { most.saturating_sub(if ascii { 2 } else { 1 }) };
+        let mut used: usize = 0;
+        let mut at: usize = 0;
+        while at < text.len() {
+            let next = decode(tail(text, at));
+            at = at.saturating_add(next.len);
+            if !is_hidden(next.code) {
+                used = used.saturating_add(char_width(next.code));
+                if used > limit {
+                    break;
+                }
+                self.push(next.code, style);
+            }
+        }
+        if !fits {
+            self.put_ellipsis(ascii, style);
+        }
+    }
+
+    pub(crate) fn put_ellipsis(&mut self, ascii: bool, style: u8) {
+        if ascii {
+            self.put(b"..", style);
+        } else {
+            self.push(0x2026, style);
+        }
+    }
+
+    pub(crate) fn put_number(&mut self, number: u64, style: u8) {
+        let mut digits: Vec<u8> = Vec::new();
+        let mut rest = number;
+        while rest >= 10 {
+            digits.push((rest % 10) as u8);
+            rest = rest / 10;
+        }
+        self.push(48 + rest as u32, style);
+        let mut left = digits.len();
+        while left > 0 {
+            left -= 1;
+            self.push(48 + digits[left] as u32, style);
+        }
+    }
+}
+
+/// The start of a line that fits in `most` columns. If the cut falls just before a new style, the
+/// style is still switched on, as the Zig renderer does.
+pub(crate) fn cut(line: &Line, most: usize) -> Line
+    ensures { specs.width result.cells ≤ most }
+{
+    let mut kept = Line::new();
+    let mut style = PLAIN;
+    for &cell in &line.cells {
+        if kept.width + char_width(cell.code) > most {
+            if cell.style != style {
+                kept.push(0, cell.style);
+                kept.push(0, PLAIN);
+            }
+            return kept;
+        }
+        kept.push(cell.code, cell.style);
+        style = cell.style;
+    }
+    kept
+}
+
+/// What switches a style on. The mode is 0 for none, 1 for 16 colours, 2 for 256 and 3 for truecolor.
+fn put_style(out: &mut Vec<u8>, mode: u8, style: u8)
+    ensures { out.new ≡ out.old ++ specs.style_bytes mode style }
+{
+    let bytes: &[u8] = if mode == 1 {
+        match style {
+            DIM => b"\x1b[2m",
+            GREEN => b"\x1b[32m",
+            YELLOW => b"\x1b[33m",
+            RED => b"\x1b[31m",
+            BOLD => b"\x1b[1m",
+            BLUE => b"\x1b[34m",
+            _ => b"\x1b[36m",
+        }
+    } else if mode == 2 {
+        match style {
+            DIM => b"\x1b[38;5;245m",
+            GREEN => b"\x1b[38;5;78m",
+            YELLOW => b"\x1b[38;5;179m",
+            RED => b"\x1b[38;5;203m",
+            BOLD => b"\x1b[1m",
+            BLUE => b"\x1b[38;5;75m",
+            _ => b"\x1b[38;5;80m",
+        }
+    } else {
+        match style {
+            DIM => b"\x1b[38;2;128;128;128m",
+            GREEN => b"\x1b[38;2;87;199;133m",
+            YELLOW => b"\x1b[38;2;229;192;123m",
+            RED => b"\x1b[38;2;240;113;120m",
+            BOLD => b"\x1b[1m",
+            BLUE => b"\x1b[38;2;97;175;239m",
+            _ => b"\x1b[38;2;86;182;194m",
+        }
+    };
+    put_all(out, bytes);
+}
+
+pub(crate) fn put_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &byte in bytes {
+        out.push(byte);
+    }
+}
+
+fn change_style(out: &mut Vec<u8>, mode: u8, from: u8, to: u8)
+    ensures { out.new ≡ out.old ++ specs.change mode from to }
+{
+    if mode == 0 || from == to {
+        return;
+    }
+    if from != PLAIN {
+        put_all(out, b"\x1b[0m");
+    }
+    if to != PLAIN {
+        put_style(out, mode, to);
+    }
+}
+
+fn put_char(out: &mut Vec<u8>, code: u32)
+    requires { code < 1114112 }
+    ensures { out.new ≡ out.old ++ specs.utf8 code }
+{
+    if code == 0 {
+    } else if code < 0x80 {
+        out.push(code as u8);
+    } else if code < 0x800 {
+        out.push((192 + code / 64) as u8);
+        out.push((128 + code % 64) as u8);
+    } else if code < 0x10000 {
+        out.push((224 + code / 4096) as u8);
+        out.push((128 + code / 64 % 64) as u8);
+        out.push((128 + code % 64) as u8);
+    } else {
+        out.push((240 + code / 262144) as u8);
+        out.push((128 + code / 4096 % 64) as u8);
+        out.push((128 + code / 64 % 64) as u8);
+        out.push((128 + code % 64) as u8);
+    }
+}
+
+/// The bytes of a line. A style that is still on at the end is switched off.
+pub(crate) fn encode(line: &Line, mode: u8) -> Vec<u8>
+    ensures { result ≡ specs.encode mode 0 line.now.cells }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut style = PLAIN;
+    for &cell in &line.cells {
+        change_style(&mut out, mode, style, cell.style);
+        put_char(&mut out, cell.code);
+        style = cell.style;
+    }
+    change_style(&mut out, mode, style, PLAIN);
+    out
+}
+
+/// The only way out: at most `most` columns and `room` bytes. A line that has more bytes than that
+/// becomes empty. The renderer drops segments long before.
+pub(crate) fn finish(line: &Line, mode: u8, most: usize, room: usize) -> Vec<u8>
+    ensures line { specs.IsLine most result }
+    ensures size { length result ≤ room }
+{
+    let kept = cut(line, most);
+    let out = encode(&kept, mode);
+    if out.len() <= room { out } else { Vec::new() }
+}

@@ -1,0 +1,92 @@
+-- A small terminal. It reads bytes and gives the characters that it shows, and it knows only UTF-8
+-- and colour sequences (ESC [ digits and semicolons m). Anything else shows up as the character 27,
+-- which is unsafe, so a line that `IsLine` accepts has nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.statusline.specs.Tables use narrow, unsafe_ranges, wide
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- Characters, by the tables of Tables.antt
+
+abbrev pub in_table : ℕ → List (ℕ × ℕ) → Bool
+in_table _ [] = false
+in_table code (range ∷ rest) = (leb range.0 code && leb code range.1) || in_table code rest
+
+unfoldable pub is_unsafe : ℕ → Bool
+is_unsafe code = in_table code unsafe_ranges || ltb 1114111 code
+
+unfoldable pub char_width : ℕ → ℕ
+char_width code = cond (in_table code narrow) 0 (cond (in_table code wide) 2 1)
+
+-- ---- The terminal
+
+pub data State : Type 0 where
+  ground : State
+  escape : State
+  colour : State
+  -- How many bytes the character still needs, its bits so far, and the least that needs this length.
+  within : (left bits least : ℕ) → State
+
+abbrev pub is_parameter : ℕ → Bool
+is_parameter byte = (leb 48 byte && leb byte 57) || eqb byte 59
+
+abbrev pub is_continuation : ℕ → Bool
+is_continuation byte = leb 128 byte && ltb byte 192
+
+abbrev pub join : ℕ → ℕ → ℕ
+join bits byte = bits * 64 + (byte - 128)
+
+abbrev pub shown : State → List ℕ → List ℕ
+shown ground [] = []
+shown escape [] = [ 27 ]
+shown colour [] = [ 27 ]
+shown (within _ _ _) [] = [ 27 ]
+shown ground (byte ∷ rest) =
+    cond (eqb byte 27) (shown escape rest)
+      (cond (eqb byte 0) (27 ∷ shown ground rest)
+        (cond (ltb byte 128) (byte ∷ shown ground rest)
+          (cond (ltb byte 192) (27 ∷ shown ground rest)
+            (cond (ltb byte 224) (shown (within 0 (byte - 192) 128) rest)
+              (cond (ltb byte 240) (shown (within 1 (byte - 224) 2048) rest)
+                (cond (ltb byte 248) (shown (within 2 (byte - 240) 65536) rest)
+                  (27 ∷ shown ground rest)))))))
+shown escape (byte ∷ rest) = cond (eqb byte 91) (shown colour rest) (27 ∷ shown ground rest)
+shown colour (byte ∷ rest) =
+    cond (is_parameter byte) (shown colour rest)
+      (cond (eqb byte 109) (shown ground rest) (27 ∷ shown ground rest))
+shown (within zero bits least) (byte ∷ rest) =
+    cond (is_continuation byte)
+      (cond (ltb (join bits byte) least) 27 (join bits byte) ∷ shown ground rest)
+      (27 ∷ shown ground rest)
+shown (within (suc left) bits least) (byte ∷ rest) =
+    cond (is_continuation byte) (shown (within left (join bits byte) least) rest) (27 ∷ shown ground rest)
+
+-- ---- The claim
+
+abbrev pub is_clean : List ℕ → Bool
+is_clean [] = true
+is_clean (code ∷ rest) = not (is_unsafe code) && is_clean rest
+
+abbrev pub columns : List ℕ → ℕ
+columns [] = 0
+columns (code ∷ rest) = char_width code + columns rest
+
+-- Bytes that are one line: the terminal understands all of them, shows no unsafe character (so
+-- no newline either), ends with colours and characters complete, and uses at most `most` columns.
+abbrev pub IsLine : ℕ → List ℕ → Type 0
+IsLine most bytes = (is_clean (shown ground bytes) ≡ true) × (columns (shown ground bytes) ≤ most)
+
+abbrev pub available : (width padding : ℕ) → ℕ
+available width padding = cond (ltb (4 + 2 * padding + 10) width) (width - (4 + 2 * padding)) 10
+
+-- One line, or two, each with its newline.
+abbrev pub IsOutput : ℕ → List ℕ → Type 0
+IsOutput most bytes =
+    ((one : List ℕ) × IsLine most one × (bytes ≡ one ++ [ 10 ]))
+    ⊎ ((one : List ℕ) × (two : List ℕ) × IsLine most one × IsLine most two
+      × (bytes ≡ one ++ 10 ∷ two ++ [ 10 ]))

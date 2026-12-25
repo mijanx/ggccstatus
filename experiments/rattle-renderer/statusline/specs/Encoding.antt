@@ -1,0 +1,63 @@
+-- How a line is held and written. No public contract mentions this: it is for the private functions,
+-- and proofs/Shows.antt shows what a terminal makes of `encode`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from Rattle.statusline.specs.Terminal use char_width, is_unsafe
+from Rattle.statusline.types use line-Cell
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub width : List line-Cell → ℕ
+width [] = 0
+width (cell ∷ rest) = char_width cell.code + width rest
+
+abbrev pub is_clean_cells : List line-Cell → Bool
+is_clean_cells [] = true
+is_clean_cells (cell ∷ rest) = not (is_unsafe cell.code) && is_clean_cells rest
+
+-- Code 0 is no character.
+unfoldable pub utf8 : ℕ → List ℕ
+utf8 code =
+    cond (eqb code 0) []
+      (cond (ltb code 128) [ code ]
+        (cond (ltb code 2048) [ 192 + code / 64, 128 + code % 64 ]
+          (cond (ltb code 65536) [ 224 + code / 4096, 128 + code / 64 % 64, 128 + code % 64 ]
+            [ 240 + code / 262144, 128 + code / 4096 % 64, 128 + code / 64 % 64, 128 + code % 64 ])))
+
+abbrev pick : (one two three four five six other : List ℕ) (style : ℕ) → List ℕ
+pick one two three four five six other style =
+    cond (eqb style 1) one (cond (eqb style 2) two (cond (eqb style 3) three
+      (cond (eqb style 4) four (cond (eqb style 5) five (cond (eqb style 6) six other)))))
+
+unfoldable pub style_bytes : (mode style : ℕ) → List ℕ
+style_bytes mode style =
+    cond (eqb mode 1)
+      (pick [ 27, 91, 50, 109 ] [ 27, 91, 51, 50, 109 ] [ 27, 91, 51, 51, 109 ] [ 27, 91, 51, 49, 109 ]
+        [ 27, 91, 49, 109 ] [ 27, 91, 51, 52, 109 ] [ 27, 91, 51, 54, 109 ] style)
+      (cond (eqb mode 2)
+        (pick [ 27, 91, 51, 56, 59, 53, 59, 50, 52, 53, 109 ]
+          [ 27, 91, 51, 56, 59, 53, 59, 55, 56, 109 ]
+          [ 27, 91, 51, 56, 59, 53, 59, 49, 55, 57, 109 ]
+          [ 27, 91, 51, 56, 59, 53, 59, 50, 48, 51, 109 ]
+          [ 27, 91, 49, 109 ]
+          [ 27, 91, 51, 56, 59, 53, 59, 55, 53, 109 ]
+          [ 27, 91, 51, 56, 59, 53, 59, 56, 48, 109 ] style)
+        (pick [ 27, 91, 51, 56, 59, 50, 59, 49, 50, 56, 59, 49, 50, 56, 59, 49, 50, 56, 109 ]
+          [ 27, 91, 51, 56, 59, 50, 59, 56, 55, 59, 49, 57, 57, 59, 49, 51, 51, 109 ]
+          [ 27, 91, 51, 56, 59, 50, 59, 50, 50, 57, 59, 49, 57, 50, 59, 49, 50, 51, 109 ]
+          [ 27, 91, 51, 56, 59, 50, 59, 50, 52, 48, 59, 49, 49, 51, 59, 49, 50, 48, 109 ]
+          [ 27, 91, 49, 109 ]
+          [ 27, 91, 51, 56, 59, 50, 59, 57, 55, 59, 49, 55, 53, 59, 50, 51, 57, 109 ]
+          [ 27, 91, 51, 56, 59, 50, 59, 56, 54, 59, 49, 56, 50, 59, 49, 57, 52, 109 ] style))
+
+unfoldable pub change : (mode before after : ℕ) → List ℕ
+change mode before after =
+    cond (eqb mode 0) []
+      (cond (eqb before after) []
+        (cond (eqb before 0) [] [ 27, 91, 48, 109 ] ++ cond (eqb after 0) [] (style_bytes mode after)))
+
+abbrev pub encode : (mode before : ℕ) → List line-Cell → List ℕ
+encode mode before [] = change mode before 0
+encode mode before (cell ∷ rest) =
+    change mode before cell.style ++ (utf8 cell.code ++ encode mode cell.style rest)

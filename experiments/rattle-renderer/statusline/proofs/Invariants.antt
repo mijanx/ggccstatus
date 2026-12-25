@@ -1,0 +1,72 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.statusline.crate.given use
+    line-cut-given, line-encode-given, line-impl-Line-put_number-given, line-impl-Line-put_text-given,
+    line-put_all-given, render-fit_line-given, render-last_components-given,
+    render-trim_separators-given, text-in_table-given, text-text_width-given
+from Rattle.statusline.specs.Encoding use encode, is_clean_cells, width
+from Rattle.statusline.specs.Terminal use in_table
+from RattleGenerated.Prelude use List, length, true, ℕ, ⊤, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub text-in_table {𝓁} : text-in_table-given {𝓁, _}
+text-in_table = record {
+  loop-range = λ now. in_table now.code now.range-iterator ≡ in_table now.code now.table.now;
+}
+
+abbrev pub text-text_width {𝓁} : text-text_width-given {𝓁, _}
+text-text_width = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.text - now.at;
+}
+
+abbrev pub line-impl-Line-put_text {𝓁} : line-impl-Line-put_text-given {𝓁, _}
+line-impl-Line-put_text = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.text - now.at;
+}
+
+abbrev pub line-impl-Line-put_number {𝓁} : line-impl-Line-put_number-given {𝓁, _}
+line-impl-Line-put_number = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. now.rest;
+  loop-left = λ now. now.left ≤ length now.digits;
+  loop-left-measure = λ now. now.left;
+}
+
+-- What is kept fits, and is a `Line` still.
+abbrev pub line-cut {𝓁} : line-cut-given {𝓁, _}
+line-cut = record {
+  loop-cell = λ now. (width now.kept.cells ≤ now.most) × (now.kept.width ≡ width now.kept.cells)
+      × (is_clean_cells now.kept.cells ≡ true) × (now.kept.width ≤ 1000002);
+}
+
+abbrev pub line-put_all {𝓁} : line-put_all-given {𝓁, _}
+line-put_all = record {
+  loop-byte = λ now. now.out.old ++ now.byte-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+-- What is written and what is still to come make up the whole.
+abbrev pub line-encode {𝓁} : line-encode-given {𝓁, _}
+line-encode = record {
+  loop-cell = λ now. (now.out ++ encode now.mode now.style now.cell-iterator ≡ encode now.mode 0 now.line.now.cells)
+      × (is_clean_cells now.cell-iterator ≡ true);
+}
+
+abbrev pub render-trim_separators {𝓁} : render-trim_separators-given {𝓁, _}
+render-trim_separators = record {
+  loop-end = λ now. ⊤;
+  loop-end-measure = λ now. now.end;
+}
+
+abbrev pub render-last_components {𝓁} : render-last_components-given {𝓁, _}
+render-last_components = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. now.at;
+}
+
+abbrev pub render-fit_line {𝓁} : render-fit_line-given {𝓁, _}
+render-fit_line = record {
+  loop-level = λ now. now.level ≤ 16;
+  loop-level-measure = λ now. 16 - now.level;
+}
