@@ -1,0 +1,61 @@
+-- What the claim accepts and refuses, so that a change of the specification can't make it empty.
+
+from Prim.Native.Nat use ℕ
+from Rattle.statusline.specs.Terminal use ground, is_clean, columns, char_width, is_unsafe, shown
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+accepts : List ℕ → Bool
+accepts bytes = is_clean (shown ground bytes)
+
+mod _ where
+  -- ESC [ 3 1 m h i ESC [ 0 m
+  coloured : (accepts [ 27, 91, 51, 49, 109, 104, 105, 27, 91, 48, 109 ] ≡ true)
+      × (columns (shown ground [ 27, 91, 51, 49, 109, 104, 105, 27, 91, 48, 109 ]) ≡ 2)
+  unfolding accepts is_unsafe char_width
+  coloured = (refl, refl)
+
+  -- U+9879, two columns
+  wide : (accepts [ 233, 161, 185 ] ≡ true) × (columns (shown ground [ 233, 161, 185 ]) ≡ 2)
+  unfolding accepts is_unsafe char_width
+  wide = (refl, refl)
+
+  newline : accepts [ 97, 10 ] ≡ false
+  unfolding accepts is_unsafe
+  newline = refl
+
+  null : accepts [ 0 ] ≡ false
+  unfolding accepts is_unsafe
+  null = refl
+
+  -- ESC [ 2 J clears the screen
+  clears : accepts [ 27, 91, 50, 74 ] ≡ false
+  unfolding accepts is_unsafe
+  clears = refl
+
+  -- ESC ] 5 2 ; starts a write to the clipboard
+  clipboard : accepts [ 27, 93, 53, 50, 59 ] ≡ false
+  unfolding accepts is_unsafe
+  clipboard = refl
+
+  -- C1 control U+009B, as UTF-8 and as a bare byte
+  c1 : (accepts [ 194, 155 ] ≡ false) × (accepts [ 155 ] ≡ false)
+  unfolding accepts is_unsafe
+  c1 = (refl, refl)
+
+  -- U+202E turns the text's direction
+  reversal : accepts [ 226, 128, 174 ] ≡ false
+  unfolding accepts is_unsafe
+  reversal = refl
+
+  -- A colour sequence, and a character, that the end cuts short
+  cut_short : (accepts [ 97, 27, 91, 51 ] ≡ false) × (accepts [ 97, 226, 128 ] ≡ false)
+  unfolding accepts is_unsafe
+  cut_short = (refl, refl)
+
+  -- An overlong slash, a surrogate, and a number past U+10FFFF
+  not_utf8 : (accepts [ 192, 175 ] ≡ false) × (accepts [ 237, 160, 128 ] ≡ false)
+      × (accepts [ 244, 144, 128, 128 ] ≡ false)
+  unfolding accepts is_unsafe
+  not_utf8 = (refl, refl, refl)

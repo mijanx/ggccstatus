@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+DEPS = [
+    "//live",
+    "@rattle//library/std",
+]
+
+rattle_binary(
+    name = "ggccstatus_hooks",
+    deps = DEPS,
+)
+
+# The same proved source, optimized.
+rattle_binary(
+    name = "ggccstatus_hooks.o3",
+    o3 = True,
+    whole_program = True,
+    deps = DEPS,
+)

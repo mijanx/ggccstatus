@@ -1,0 +1,163 @@
+-- What a terminal makes of an encoded line: its characters, and nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.statusline.specs.Encoding use change, encode, is_clean_cells, style_bytes, utf8, width
+from Rattle.statusline.specs.Terminal use
+    IsLine, IsOutput, char_width, columns, ground, in_table, is_clean, is_unsafe, shown
+from Rattle.statusline.specs.Tables use narrow, wide
+from Rattle.statusline.types use line-Cell
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub blank : char_width 0 ≡ 0
+unfolding char_width
+blank = refl
+
+abbrev pub visible : ℕ → List ℕ
+visible code = cond (eqb code 0) [] [ code ]
+
+abbrev pub codes : List line-Cell → List ℕ
+codes [] = []
+codes (cell ∷ rest) = visible cell.code ++ codes rest
+
+pub safe_bounds : (code : ℕ) → is_unsafe code ≡ false → (code < 1114112) × (code ≢ 27)
+unfolding is_unsafe
+safe_bounds code safe = (grind, grind)
+
+pub shown_char : (code : ℕ) (rest : List ℕ)
+    → is_unsafe code ≡ false
+    → shown ground (utf8 code ++ rest) ≡ visible code ++ shown ground rest
+unfolding utf8
+shown_char code rest safe =
+    let bounds = safe_bounds code safe in
+    let sizes : (code ≡ 0) ⊎ (((0 < code) × (code < 128)) ⊎ (((128 ≤ code) × (code < 2048))
+          ⊎ (((2048 ≤ code) × (code < 65536)) ⊎ ((65536 ≤ code) × (code < 1114112))))) = grind_qf in
+    elim sizes [
+      | inl is ↦ grind_qf
+      | inr (inl one) ↦ grind_qf
+      | inr (inr (inl two)) ↦ grind_qf
+      | inr (inr (inr (inl three))) ↦ grind_qf
+      | inr (inr (inr (inr four))) ↦ grind_qf
+    ]
+
+-- Bytes that show nothing.
+abbrev Silent : List ℕ → List ℕ → Type 0
+Silent rest bytes = shown ground (bytes ++ rest) ≡ shown ground rest
+
+either : (rest : List ℕ) (test : Bool) {yes no : List ℕ}
+    → Silent rest yes → Silent rest no → Silent rest (cond test yes no)
+either _ true silent _ = silent
+either _ false _ silent = silent
+
+pub shown_style : (mode style : ℕ) (rest : List ℕ) → Silent rest (style_bytes mode style)
+unfolding style_bytes
+shown_style mode style rest =
+    way (eqb mode 1)
+      (way (eqb style 1) refl (way (eqb style 2) refl (way (eqb style 3) refl
+          (way (eqb style 4) refl (way (eqb style 5) refl (way (eqb style 6) refl refl))))))
+      (way (eqb mode 2)
+        (way (eqb style 1) refl (way (eqb style 2) refl (way (eqb style 3) refl
+          (way (eqb style 4) refl (way (eqb style 5) refl (way (eqb style 6) refl refl))))))
+        (way (eqb style 1) refl (way (eqb style 2) refl (way (eqb style 3) refl
+          (way (eqb style 4) refl (way (eqb style 5) refl (way (eqb style 6) refl refl)))))))
+  where
+    way : (test : Bool) {yes no : List ℕ} → Silent rest yes → Silent rest no → Silent rest (cond test yes no)
+    way = either rest
+
+after_reset : (rest : List ℕ) (test : Bool) (bytes : List ℕ)
+    → Silent rest bytes → Silent rest (cond test [] [ 27, 91, 48, 109 ] ++ bytes)
+after_reset _ true _ silent = silent
+after_reset _ false _ silent = silent
+
+pub shown_change : (mode before after : ℕ) (rest : List ℕ) → Silent rest (change mode before after)
+unfolding change
+shown_change mode before after rest =
+    let on : Silent rest (cond (eqb after 0) [] (style_bytes mode after)) =
+      either rest (eqb after 0) refl (shown_style mode after rest) in
+    either rest (eqb mode 0) refl
+      (either rest (eqb before after) refl
+        (after_reset rest (eqb before 0) (cond (eqb after 0) [] (style_bytes mode after)) on))
+
+pub both : (one two : Bool) → (one && two) ≡ true → (one ≡ true) × (two ≡ true)
+both one two is = (grind_qf, grind_qf)
+
+pub denied : (test : Bool) → not test ≡ true → test ≡ false
+denied test is = grind_qf
+
+pub shown_encode : (mode before : ℕ) (cells : List line-Cell)
+    → is_clean_cells cells ≡ true
+    → shown ground (encode mode before cells) ≡ codes cells
+shown_encode mode before [] _ =
+    ap (shown ground) (sym (append-nil (change mode before 0))) ∙ shown_change mode before 0 []
+shown_encode mode before (cell ∷ rest) clean =
+    let parts = both (not (is_unsafe cell.code)) (is_clean_cells rest) clean in
+    let later = encode mode cell.style rest in
+    shown_change mode before cell.style (utf8 cell.code ++ later)
+    ∙ shown_char cell.code later (denied (is_unsafe cell.code) parts.0)
+    ∙ ap (visible cell.code ++◌) (shown_encode mode cell.style rest parts.1)
+
+pub columns_codes : (cells : List line-Cell) → columns (codes cells) ≡ width cells
+columns_codes [] = refl
+columns_codes (cell ∷ rest) = go cell.code (columns_codes rest)
+  where
+    go : (code : ℕ) → columns (codes rest) ≡ width rest
+        → columns (visible code ++ codes rest) ≡ char_width code + width rest
+    go zero is = omega only (is, blank)
+    go (suc code) is = grind_qf
+
+pub clean_codes : (cells : List line-Cell)
+    → is_clean_cells cells ≡ true → is_clean (codes cells) ≡ true
+clean_codes [] _ = refl
+clean_codes (cell ∷ rest) clean =
+    let parts = both (not (is_unsafe cell.code)) (is_clean_cells rest) clean in go cell.code parts.0 (clean_codes rest parts.1)
+  where
+    go : (code : ℕ) → not (is_unsafe code) ≡ true → is_clean (codes rest) ≡ true
+        → is_clean (visible code ++ codes rest) ≡ true
+    go zero _ is = is
+    go (suc code) safe is = grind_qf
+
+-- An encoded line that is clean and narrow is a line for the terminal.
+pub is_line : (most mode : ℕ) (cells : List line-Cell)
+    → is_clean_cells cells ≡ true → width cells ≤ most → IsLine most (encode mode 0 cells)
+is_line most mode cells clean fits =
+    let is = shown_encode mode 0 cells clean in
+    (ap is_clean is ∙ clean_codes cells clean,
+      omega only (fits, ap columns is ∙ columns_codes cells))
+
+-- ---- Appending a cell
+
+pub width_push : (cells : List line-Cell) (cell : line-Cell)
+    → width (cells ++ [ cell ]) ≡ width cells + char_width cell.code
+width_push [] cell = omega
+width_push (first ∷ rest) cell = omega (width_push rest cell)
+
+pub clean_push : (cells : List line-Cell) (cell : line-Cell)
+    → is_clean_cells cells ≡ true
+    → is_unsafe cell.code ≡ false
+    → is_clean_cells (cells ++ [ cell ]) ≡ true
+clean_push [] cell _ safe = ap (λ test. not test && true) safe
+clean_push (first ∷ rest) cell clean safe =
+    let parts = both (not (is_unsafe first.code)) (is_clean_cells rest) clean in
+    ap (◌&& is_clean_cells (rest ++ [ cell ])) parts.0 ∙ clean_push rest cell parts.1 safe
+
+pub width_small : (code : ℕ) → char_width code ≤ 2
+unfolding char_width
+width_small code = pick (in_table code narrow) (in_table code wide)
+  where
+    pick : (one two : Bool) → cond one 0 (cond two 2 1) ≤ 2
+    pick true _ = omega
+    pick false true = omega
+    pick false false = omega
+
+pub empty_line : (most : ℕ) → IsLine most []
+empty_line most = (refl, omega)
+
+pub one_line : (most : ℕ) (one : List ℕ) → IsLine most one → IsOutput most (one ++ [ 10 ])
+one_line most one is = inl (one, is, refl)
+
+pub two_lines : (most : ℕ) (one two : List ℕ)
+    → IsLine most one → IsLine most two → IsOutput most (one ++ 10 ∷ two ++ [ 10 ])
+two_lines most one two first second = inr (one, two, first, second, refl)

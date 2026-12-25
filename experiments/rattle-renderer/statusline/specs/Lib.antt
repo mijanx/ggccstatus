@@ -1,0 +1,7 @@
+-- `render`'s contract uses only `Terminal`. The contracts of private functions also use `Encoding`.
+
+pub mod Encoding
+pub mod Tables
+pub mod Terminal
+pub from Encoding use *
+pub from Terminal use *

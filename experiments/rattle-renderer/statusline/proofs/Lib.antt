@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.statusline.crate.needs use
+    line-change_style-returns-goal, line-change_style-returns-then-from-to-goal,
+    line-cut-loop-cell-init-goal, line-cut-overflow_add-width-goal, line-cut-returns-then-width-most-goal,
+    line-encode-put_char-requires-goal, line-finish-returns-clause-line-goal,
+    line-impl-Line-push-invariant_of-self-goal, line-impl-Line-push-overflow_add-width-goal,
+    line-put_char-returns-goal, line-put_style-returns-goal,
+    render-render-returns-then-len-gt0-clause-lines-goal, text-char_width-returns-goal,
+    text-is_unsafe-returns-goal
+from Rattle.statusline.crate.proofs.Shows use
+    blank, both, clean_push, denied, empty_line, is_line, one_line, safe_bounds, two_lines, width_push,
+    width_small
+from Rattle.statusline.specs.Encoding use change, encode, is_clean_cells, style_bytes, utf8, width
+from Rattle.statusline.specs.Terminal use IsLine, IsOutput, char_width, in_table, is_unsafe
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ◌&&◌, ◌++◌, ◌+◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub mod Examples
+pub mod Shows
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, width_push, clean_push)
+
+-- ---- Characters
+
+pub text-is_unsafe-returns {𝓁} : text-is_unsafe-returns-goal {𝓁}
+unfolding is_unsafe
+text-is_unsafe-returns known = grind_qf
+
+pub text-char_width-returns {𝓁} : text-char_width-returns-goal {𝓁}
+unfolding char_width
+text-char_width-returns known = grind_qf
+
+-- ---- Lines
+
+pub line-impl-Line-push-overflow_add-width {𝓁} : line-impl-Line-push-overflow_add-width-goal {𝓁}
+line-impl-Line-push-overflow_add-width known = grind_qf (width_small known.args.code)
+
+pub line-impl-Line-push-invariant_of-self {𝓁} : line-impl-Line-push-invariant_of-self-goal {𝓁}
+line-impl-Line-push-invariant_of-self known =
+    grind (width_small known.args.code, width_push, clean_push)
+
+pub line-cut-loop-cell-init {𝓁} : line-cut-loop-cell-init-goal {𝓁}
+line-cut-loop-cell-init known = grind_qf
+
+pub line-cut-overflow_add-width {𝓁} : line-cut-overflow_add-width-goal {𝓁}
+line-cut-overflow_add-width known = grind_qf (width_small known.in-Some.field-0.now.code)
+
+pub line-cut-returns-then-width-most {𝓁} : line-cut-returns-then-width-most-goal {𝓁}
+line-cut-returns-then-width-most known = grind_qf (blank)
+
+pub line-put_style-returns {𝓁} : line-put_style-returns-goal {𝓁}
+unfolding style_bytes
+line-put_style-returns known = grind_qf
+
+pub line-change_style-returns-then-from-to {𝓁} : line-change_style-returns-then-from-to-goal {𝓁}
+unfolding change
+line-change_style-returns-then-from-to known = grind (append-nil)
+
+pub line-change_style-returns {𝓁} : line-change_style-returns-goal {𝓁}
+unfolding change
+line-change_style-returns known = grind (append-nil, append_assoc)
+
+pub line-put_char-returns {𝓁} : line-put_char-returns-goal {𝓁}
+unfolding utf8
+line-put_char-returns known = grind (append-nil, append_assoc)
+
+pub line-encode-put_char-requires {𝓁} : line-encode-put_char-requires-goal {𝓁}
+line-encode-put_char-requires known = grind_qf (safe_bounds known.in-Some.field-0.now.code)
+
+pub line-finish-returns-clause-line {𝓁} : line-finish-returns-clause-line-goal {𝓁}
+line-finish-returns-clause-line known =
+    let line : IsLine known.args.most known.encode-out.result = grind_qf (is_line known.args.most known.args.mode known.cut-kept.result.cells) in
+    elim known.if-len-room.branch [
+      | inl way ↦ subst (IsLine known.args.most) (sym way.value-is) line
+      | inr way ↦ subst (IsLine known.args.most) (sym (way.value-is ∙ way.new.ensures.value)) (empty_line known.args.most)
+    ]
+
+-- ---- The output
+
+pub render-render-returns-then-len-gt0-clause-lines {𝓁} : render-render-returns-then-len-gt0-clause-lines-goal {𝓁}
+render-render-returns-then-len-gt0-clause-lines known =
+    let shape : known.borrow-push-then-len-gt0.new
+        ≡ known.fit_line-out.result ++ 10 ∷ known.fit_line-second.result ++ [ 10 ] = grind (append_assoc) in
+    grind_qf (two_lines known.available-most.result known.fit_line-out.result known.fit_line-second.result, shape)

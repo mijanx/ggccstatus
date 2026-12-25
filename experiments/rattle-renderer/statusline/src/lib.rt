@@ -1,0 +1,22 @@
+//! The status line as a pure function from structured data to bytes: a research port of
+//! src/render.zig. `render` in render.rt has the contract; specs/Lib.antt says what it means.
+//! The other modules turn Claude Code's JSON, flags and git's files into that data.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod compose;
+pub mod flags;
+pub mod git;
+mod line;
+mod render;
+mod scan;
+mod tables;
+mod text;
+mod wire;
+
+pub use compose::{Around, compose};
+pub use render::render;
+pub use render::Status;
+pub use scan::{Input, scan};
+pub use wire::parse;

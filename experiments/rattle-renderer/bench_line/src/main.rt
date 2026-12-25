@@ -1,0 +1,41 @@
+//! The pure work of one status line, done many times over in one process, as rattle_bench.zig does.
+//! Usage: bench_line COUNT < payload.json   It prints the last line.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env::args;
+use std::io;
+use statusline::{Around, compose, flags, render, scan};
+
+#[unconfined]
+#[partial]
+fn main() {
+    let mut arguments = args();
+    let _ = arguments.next_bytes();
+    let count = match arguments.next_bytes() {
+        Some(text) => flags::number(text, 18).unwrap_or(1),
+        None => 1,
+    };
+    let mut buffer = [0; 65536];
+    let size = match io::read(0, &mut buffer) {
+        Ok(size) => size,
+        Err(_) => 0,
+    };
+    let data = buffer.split_at(size.min(65536)).0;
+    let options = flags::defaults();
+    let around = Around {
+        now: 1_796_341_000,
+        columns: 200,
+        no_color: false,
+        home: b"/home/user",
+        config: b"",
+        branch: b"main",
+    };
+    let mut line: Vec<u8> = Vec::new();
+    for _i in 0..count {
+        let input = scan(data);
+        line = render(&compose(&input, &options, &around));
+    }
+    let _ = io::write_all(1, &line);
+}

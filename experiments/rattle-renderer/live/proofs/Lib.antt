@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.live.crate.needs use input-wait-ppoll-requires-clause-buffer_1_form-goal
+from RattleSpecs.SystemCalls use AreUnanswered, next_entry, no_entries
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- The one entry that `wait` sends has no answer in it yet.
+pub input-wait-ppoll-requires-clause-buffer_1_form {𝓁} : input-wait-ppoll-requires-clause-buffer_1_form-goal {𝓁}
+input-wait-ppoll-requires-clause-buffer_1_form known = next_entry no_entries

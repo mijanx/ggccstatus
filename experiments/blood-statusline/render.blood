@@ -1,0 +1,627 @@
+/// Draws the status line. A port of src/render.zig, level by level and byte by byte.
+namespace ggcc.render
+
+/// Everything that varies.
+pub struct Around {
+    /// Unix seconds.
+    pub now: i64
+    pub columns: u64 = 80
+    pub no_color: bool = false
+    pub home: std.bytes.Bytes
+    pub config: std.bytes.Bytes
+    pub branch: std.bytes.Bytes
+}
+
+/// What a line is drawn from.
+pub struct Context {
+    pub input: ggcc.scan.Input
+    pub options: ggcc.flags.Options
+    pub around: Around
+    color: ggcc.flags.Color = .Off
+}
+
+pub fn Context.new(move input: ggcc.scan.Input, options: ggcc.flags.Options, move around: Around) -> Context {
+    let color: ggcc.flags.Color = if around.no_color {
+        .Off
+    } else if options.color == .Auto {
+        .Sixteen
+    } else {
+        options.color
+    }
+    Context { input: move input, options, around: move around, color }
+}
+
+fn Context.has(c: Context, segment: u64) -> bool { c.options.segments & segment != 0 }
+
+const MOST: u64 = 4096
+const FIVE_HOURS: i64 = 18_000
+const SEVEN_DAYS: i64 = 604_800
+
+/// The steps that shorten a line, each on top of those before it:
+///  1 drop version      2 drop elapsed      3 drop lines       4 drop effort
+///  5 cwd to last part  6 drop profile      7 branch to 16     8 bars to 4 cells
+///  9 drop pace        10 drop countdowns  11 drop cwd        12 drop branch
+/// 13 drop model       14 drop bars        15 one-space gaps  16 drop the ctx/5h/7d labels
+const MOST_LEVEL: u64 = 16
+
+struct Out {
+    bytes: std.bytes.Bytes
+    is_full: bool = false
+    /// Between segments: two spaces, or one from level 15.
+    gap: u64 = 2
+    /// Nothing is on the line yet.
+    is_first: bool = true
+}
+
+/// Room for the last reset and newline is kept free.
+fn Out.put(mut w: Out, d: [u8]) {
+    if w.bytes.len() + d.len() > MOST - 16 { w.is_full = true } else { w.bytes.push_bytes(d) }
+}
+
+fn Out.number(mut w: Out, x: u64) {
+    if w.bytes.len() + 20 <= MOST - 16 {
+        w.bytes.push_u64(x)
+    } else {
+        w.put("$x")
+    }
+}
+
+fn Out.separate(mut w: Out) {
+    if !w.is_first {
+        if w.gap == 1 { w.put(" ") } else { w.put("  ") }
+    }
+    w.is_first = false
+}
+
+@derive(Copy)
+enum Style { Dim, Green, Yellow, Red, Bold, Blue, Cyan }
+
+fn on(c: Context, mut w: Out, style: Style) {
+    match c.color {
+        .Off | .Auto => {}
+        .Sixteen => match style {
+            .Dim => w.put("\x1b[2m"),
+            .Green => w.put("\x1b[32m"),
+            .Yellow => w.put("\x1b[33m"),
+            .Red => w.put("\x1b[31m"),
+            .Bold => w.put("\x1b[1m"),
+            .Blue => w.put("\x1b[34m"),
+            .Cyan => w.put("\x1b[36m"),
+        },
+        .Many => match style {
+            .Dim => w.put("\x1b[38;5;245m"),
+            .Green => w.put("\x1b[38;5;78m"),
+            .Yellow => w.put("\x1b[38;5;179m"),
+            .Red => w.put("\x1b[38;5;203m"),
+            .Bold => w.put("\x1b[1m"),
+            .Blue => w.put("\x1b[38;5;75m"),
+            .Cyan => w.put("\x1b[38;5;80m"),
+        },
+        .Full => match style {
+            .Dim => w.put("\x1b[38;2;128;128;128m"),
+            .Green => w.put("\x1b[38;2;87;199;133m"),
+            .Yellow => w.put("\x1b[38;2;229;192;123m"),
+            .Red => w.put("\x1b[38;2;240;113;120m"),
+            .Bold => w.put("\x1b[1m"),
+            .Blue => w.put("\x1b[38;2;97;175;239m"),
+            .Cyan => w.put("\x1b[38;2;86;182;194m"),
+        },
+    }
+}
+
+fn off(c: Context, mut w: Out) {
+    if c.color != .Off { w.put("\x1b[0m") }
+}
+
+fn styled(c: Context, mut w: Out, style: Style, text: [u8]) {
+    on(c, mut w, style)
+    w.put(text)
+    off(c, mut w)
+}
+
+// Text
+
+@derive(Copy)
+struct Decoded { code: u32, size: u64 }
+
+const BROKEN: Decoded = Decoded { code: 0xFFFD, size: 1 }
+
+/// The character at `at`. A byte that isn't part of one is U+FFFD.
+fn decode(d: [u8], at: u64) -> Decoded {
+    let first = d[at].to_u32()
+    if first < 0x80 { return Decoded { code: first, size: 1 } }
+    let more: u64 = 0
+    let code: u32 = 0
+    let least: u32 = 0
+    if first & 0xE0 == 0xC0 {
+        more = 1
+        code = first & 0x1F
+        least = 0x80
+    } else if first & 0xF0 == 0xE0 {
+        more = 2
+        code = first & 0x0F
+        least = 0x800
+    } else if first & 0xF8 == 0xF0 {
+        more = 3
+        code = first & 0x07
+        least = 0x10000
+    } else {
+        return BROKEN
+    }
+    if d.len() - at <= more { return BROKEN }
+    for i in at + 1..at + 1 + more {
+        let b = d[i].to_u32()
+        if b & 0xC0 != 0x80 { return BROKEN }
+        code = code << 6 | b & 0x3F
+    }
+    if code < least || code > 0x10FFFF || code >= 0xD800 && code <= 0xDFFF { return BROKEN }
+    Decoded { code, size: more + 1 }
+}
+
+/// Never sent to the terminal: control characters, and invisible ones that change how text is shown.
+fn is_unsafe(c: u32) -> bool {
+    c < 0x20 || c >= 0x7F && c <= 0x9F || c >= 0x200B && c <= 0x200F || c >= 0x202A && c <= 0x202E ||
+        c >= 0x2060 && c <= 0x206F || c == 0xFEFF || c == 0x061C || c == 0x2028 || c == 0x2029 ||
+        c >= 0xFFF9 && c <= 0xFFFB || c >= 0xE0000 && c <= 0xE007F || c == 0x00AD || c == 0x034F ||
+        c == 0x180E || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0
+}
+
+/// Emoji outside the main blocks that take two columns.
+const WIDE: [(u32, u32); 33] = [
+    (0x231A, 0x231B), (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3), (0x25FD, 0x25FE), (0x2614, 0x2615), (0x2648, 0x2653),
+    (0x267F, 0x267F), (0x2693, 0x2693), (0x26A1, 0x26A1), (0x26AA, 0x26AB), (0x26BD, 0x26BE), (0x26C4, 0x26C5), (0x26CE, 0x26CE),
+    (0x26D4, 0x26D4), (0x26EA, 0x26EA), (0x26F2, 0x26F3), (0x26F5, 0x26F5), (0x26FA, 0x26FA), (0x26FD, 0x26FD), (0x2705, 0x2705),
+    (0x270A, 0x270B), (0x2728, 0x2728), (0x274C, 0x274C), (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797),
+    (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50), (0x2B55, 0x2B55),
+]
+
+fn character_width(c: u32) -> u64 {
+    if c >= 0x0300 && c <= 0x036F || c >= 0xFE00 && c <= 0xFE0F || c >= 0x1AB0 && c <= 0x1AFF || c >= 0x20D0 && c <= 0x20FF { return 0 }
+    if c >= 0x1100 && c <= 0x115F || c >= 0x2E80 && c <= 0xA4CF || c >= 0xAC00 && c <= 0xD7A3 || c >= 0xF900 && c <= 0xFAFF ||
+        c >= 0xFE30 && c <= 0xFE4F || c >= 0xFF00 && c <= 0xFF60 || c >= 0xFFE0 && c <= 0xFFE6 ||
+        c >= 0x1F300 && c <= 0x1FAFF || c >= 0x20000 && c <= 0x3FFFD {
+        return 2
+    }
+    if c >= 0x231A && c <= 0x2B55 {
+        for i in 0..WIDE.len() {
+            if c >= WIDE[i].0 && c <= WIDE[i].1 { return 2 }
+        }
+    }
+    1
+}
+
+/// The columns that `put_text` needs.
+fn text_width(d: [u8]) -> u64 {
+    let at: u64 = 0
+    let width: u64 = 0
+    while at < d.len() {
+        let next = decode(d, at)
+        at += next.size
+        if !is_unsafe(next.code) { width += character_width(next.code) }
+    }
+    width
+}
+
+fn put_ellipsis(c: Context, mut w: Out) {
+    if c.options.is_ascii { w.put("..") } else { w.put("…") }
+}
+
+/// Text from outside: only safe characters, in valid UTF-8, at most `most` columns.
+fn put_text(c: Context, mut w: Out, d: [u8], most: u64) {
+    let fits = text_width(d) <= most
+    let ellipsis: u64 = if c.options.is_ascii { 2 } else { 1 }
+    let limit = if fits { most } else if most > ellipsis { most - ellipsis } else { 0 }
+    let at: u64 = 0
+    let used: u64 = 0
+    while at < d.len() {
+        let next = decode(d, at)
+        at += next.size
+        if is_unsafe(next.code) { continue }
+        let width = character_width(next.code)
+        if used + width > limit { break }
+        let utf8 = ggcc.scan.encode(next.code)
+        w.put(utf8.bytes[..utf8.size])
+        used += width
+    }
+    if !fits { put_ellipsis(c, mut w) }
+}
+
+/// The end of the colour sequence at `at`.
+fn after_escape(d: [u8], at: u64) -> u64 {
+    let i = at + 1
+    if i < d.len() && d[i] == '[' {
+        i += 1
+        while i < d.len() && !(d[i] >= 0x40 && d[i] <= 0x7E) { i += 1 }
+        if i < d.len() { i += 1 }
+    }
+    i
+}
+
+/// The columns of our own output.
+fn shown_width(d: [u8]) -> u64 {
+    let at: u64 = 0
+    let width: u64 = 0
+    while at < d.len() {
+        if d[at] == 0x1B {
+            at = after_escape(d, at)
+        } else {
+            let next = decode(d, at)
+            at += next.size
+            width += character_width(next.code)
+        }
+    }
+    width
+}
+
+/// Where to cut a line that no level makes short enough.
+fn cut_at(d: [u8], most: u64) -> u64 {
+    let at: u64 = 0
+    let width: u64 = 0
+    while at < d.len() {
+        if d[at] == 0x1B {
+            at = after_escape(d, at)
+            continue
+        }
+        let next = decode(d, at)
+        width += character_width(next.code)
+        if width > most { return at }
+        at += next.size
+    }
+    at
+}
+
+// Segments
+
+fn percent_style(percent: u64) -> Style {
+    if percent < 50 { .Green } else if percent < 80 { .Yellow } else { .Red }
+}
+
+fn put_bar(c: Context, mut w: Out, percent: u64, cells: u64) {
+    let eighths = (percent * cells * 8 + 50) / 100
+    let full = eighths / 8
+    let part = eighths % 8
+    if c.options.is_ascii {
+        full = (eighths + 4) / 8
+        part = 0
+    }
+    full = std.num.min(full, cells)
+    if full > 0 || part > 0 {
+        on(c, mut w, percent_style(percent))
+        for _ in 0..full {
+            if c.options.is_ascii { w.put("#") } else { w.put("█") }
+        }
+        match part {
+            0 => {}
+            1 => w.put("▏"),
+            2 => w.put("▎"),
+            3 => w.put("▍"),
+            4 => w.put("▌"),
+            5 => w.put("▋"),
+            6 => w.put("▊"),
+            _ => w.put("▉"),
+        }
+        off(c, mut w)
+    }
+    let drawn = if part > 0 { full + 1 } else { full }
+    if drawn < cells {
+        on(c, mut w, .Dim)
+        for _ in drawn..cells {
+            if c.options.is_ascii { w.put("-") } else { w.put("░") }
+        }
+        off(c, mut w)
+    }
+}
+
+fn put_duration(mut w: Out, seconds: u64) {
+    if seconds < 60 {
+        w.put("<1m")
+    } else if seconds < 3600 {
+        w.number(seconds / 60)
+        w.put("m")
+    } else if seconds < 86_400 {
+        w.number(seconds / 3600)
+        w.put("h")
+        w.number(seconds % 3600 / 60)
+        w.put("m")
+    } else {
+        w.number(seconds / 86_400)
+        w.put("d")
+        w.number(seconds % 86_400 / 3600)
+        w.put("h")
+    }
+}
+
+/// The label, the bar and the number that the first three segments share.
+fn put_gauge(c: Context, mut w: Out, level: u64, label: [u8], percent: Option<u64>) {
+    w.separate()
+    if level < 16 {
+        styled(c, mut w, .Dim, label)
+        w.put(" ")
+    }
+    let cells = if level >= 14 { 0 } else if level >= 8 && c.options.bar > 4 { 4 } else { c.options.bar }
+    if cells > 0 {
+        put_bar(c, mut w, percent ?? 0, cells)
+        w.put(" ")
+    }
+    if percent is .Some(p) {
+        on(c, mut w, percent_style(p))
+        w.number(p)
+        w.put("%")
+        off(c, mut w)
+    } else if c.options.is_ascii {
+        styled(c, mut w, .Dim, "-")
+    } else {
+        styled(c, mut w, .Dim, "–")
+    }
+}
+
+fn put_usage(c: Context, mut w: Out, level: u64, label: [u8], percent: Option<u64>, reset: Option<i64>, window: i64) {
+    let .Some(p) = percent else { return }
+    put_gauge(c, mut w, level, label, percent)
+    let .Some(end) = reset else { return }
+    let left = end - c.around.now
+    if left <= 0 || left > window + 60 { return }
+    if level < 9 {
+        let elapsed = ((window - std.num.min(left, window)) * 100 + window / 2) / window
+        let pace = p.to_i64() - elapsed
+        // Signed, and always shown: `+` at or ahead of an even burn, `-` behind it.
+        w.put(" ")
+        on(c, mut w, if pace >= 20 { .Red } else if pace >= 5 { .Yellow } else if pace < 0 { .Green } else { .Dim })
+        if pace >= 0 {
+            if c.options.is_ascii { w.put("^+") } else { w.put("▲+") }
+            w.number(pace.to_u64())
+        } else {
+            if c.options.is_ascii { w.put("v-") } else { w.put("▼-") }
+            w.number((0 - pace).to_u64())
+        }
+        w.put("%")
+        off(c, mut w)
+    }
+    if level < 10 {
+        w.put(" ")
+        on(c, mut w, .Dim)
+        put_duration(mut w, left.to_u64())
+        off(c, mut w)
+    }
+}
+
+fn put_model(c: Context, mut w: Out, level: u64) {
+    if !c.has(ggcc.flags.MODEL) || level >= 13 { return }
+    let name = if c.input.model_name.has() { c.input.model_name.bytes.view_of() } else { c.input.model_id.bytes.view_of() }
+    if !c.input.model_name.has() && !c.input.model_id.has() || text_width(name) == 0 { return }
+    w.separate()
+    on(c, mut w, .Bold)
+    put_text(c, mut w, name, 32)
+    off(c, mut w)
+    if c.has(ggcc.flags.EFFORT) && level < 4 && c.input.effort.has() && text_width(c.input.effort.bytes) > 0 {
+        w.put(" ")
+        on(c, mut w, .Dim)
+        put_text(c, mut w, c.input.effort.bytes, 8)
+        off(c, mut w)
+    }
+}
+
+fn without_slashes(path: [u8]) -> [u8] from { path } {
+    let end = path.len()
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    path[..end]
+}
+
+/// The length of the home directory at the start of `path`.
+fn home_length(c: Context, path: [u8]) -> Option<u64> {
+    let home = without_slashes(c.around.home)
+    if home.is_empty() || !path.starts_with(home) || path.len() > home.len() && path[home.len()] != '/' { return .None }
+    .Some(home.len())
+}
+
+/// Where the last `count` parts of a path start.
+fn last_parts(path: [u8], count: u64) -> u64 {
+    let at = path.len()
+    let seen: u64 = 0
+    while at > 0 {
+        at -= 1
+        if path[at] == '/' {
+            seen += 1
+            if seen == count { return at + 1 }
+        }
+    }
+    0
+}
+
+fn put_profile(c: Context, mut w: Out, level: u64) {
+    if !c.has(ggcc.flags.PROFILE) || level >= 6 { return }
+    let path = without_slashes(c.around.config)
+    let name = path[last_parts(path, 1)..]
+    if name.eq(".claude") { return }
+    if name.len() > 8 && name.starts_with(".claude-") { name = name[8..] }
+    if text_width(name) == 0 { return }
+    w.separate()
+    on(c, mut w, .Dim)
+    w.put("[")
+    put_text(c, mut w, name, 24)
+    w.put("]")
+    off(c, mut w)
+}
+
+fn put_cwd(c: Context, mut w: Out, level: u64) {
+    if !c.has(ggcc.flags.CWD) || level >= 11 || !c.input.cwd.has() && !c.input.workspace.has() { return }
+    let path = without_slashes(if c.input.cwd.has() { c.input.cwd.bytes.view_of() } else { c.input.workspace.bytes.view_of() })
+    if text_width(path) == 0 { return }
+    w.separate()
+    on(c, mut w, .Blue)
+    let home = home_length(c, path)
+    if level >= 5 {
+        if home == .Some(path.len()) {
+            w.put("~")
+        } else {
+            // The root has no last part.
+            let last = path[last_parts(path, 1)..]
+            put_text(c, mut w, if text_width(last) > 0 { last } else { path }, 40)
+        }
+    } else {
+        let rest = path[(home ?? 0)..]
+        let tilde: u64 = if home.is_some() { 1 } else { 0 }
+        if tilde + text_width(rest) <= 40 {
+            if home.is_some() { w.put("~") }
+            put_text(c, mut w, rest, 40)
+        } else {
+            let start = last_parts(path, 2)
+            if start > 0 {
+                put_ellipsis(c, mut w)
+                put_text(c, mut w, path[start - 1..], 64)
+            } else {
+                put_text(c, mut w, path, 40)
+            }
+        }
+    }
+    off(c, mut w)
+}
+
+fn put_branch_and_lines(c: Context, mut w: Out, level: u64) {
+    let has_branch = c.has(ggcc.flags.BRANCH) && level < 12 && (c.input.cwd.has() || c.input.workspace.has()) &&
+        text_width(c.around.branch) > 0
+    if has_branch {
+        w.separate()
+        on(c, mut w, .Cyan)
+        put_text(c, mut w, c.around.branch, if level >= 7 { 16 } else { 48 })
+        off(c, mut w)
+    }
+    if level >= 3 || !c.has(ggcc.flags.LINES) { return }
+    let .Some(added) = c.input.added else { return }
+    let removed = c.input.removed ?? 0
+    if added == 0 && removed == 0 { return }
+    if has_branch { w.put(" ") } else { w.separate() }
+    on(c, mut w, .Green)
+    w.put("+")
+    w.number(added)
+    off(c, mut w)
+    w.put(" ")
+    on(c, mut w, .Red)
+    w.put("-")
+    w.number(removed)
+    off(c, mut w)
+}
+
+fn put_elapsed(c: Context, mut w: Out, level: u64) {
+    if !c.has(ggcc.flags.ELAPSED) || level >= 2 { return }
+    let .Some(milliseconds) = c.input.duration else { return }
+    w.separate()
+    on(c, mut w, .Dim)
+    put_duration(mut w, milliseconds / 1000)
+    off(c, mut w)
+}
+
+fn put_version(c: Context, mut w: Out, level: u64) {
+    if !c.has(ggcc.flags.VERSION) || level >= 1 || !c.input.version.has() || text_width(c.input.version.bytes) == 0 { return }
+    w.separate()
+    on(c, mut w, .Dim)
+    w.put("v")
+    put_text(c, mut w, c.input.version.bytes, 16)
+    off(c, mut w)
+}
+
+@derive(Copy, Eq)
+enum Part { All, Usage, Info }
+
+fn put_line(c: Context, mut w: Out, part: Part, level: u64) {
+    w.is_first = true
+    if part != .Info {
+        if c.has(ggcc.flags.CONTEXT) { put_gauge(c, mut w, level, "ctx", c.input.context) }
+        if c.has(ggcc.flags.FIVE) { put_usage(c, mut w, level, "5h", c.input.five, c.input.five_reset, FIVE_HOURS) }
+        if c.has(ggcc.flags.WEEK) { put_usage(c, mut w, level, "7d", c.input.week, c.input.week_reset, SEVEN_DAYS) }
+    }
+    if part != .Usage {
+        put_model(c, mut w, level)
+        put_profile(c, mut w, level)
+        put_cwd(c, mut w, level)
+        put_branch_and_lines(c, mut w, level)
+        put_elapsed(c, mut w, level)
+        put_version(c, mut w, level)
+    }
+}
+
+/// A cut can leave a colour switched on.
+fn is_colour_open(d: [u8]) -> bool {
+    let .Some(last) = std.bytes.rfind(d, "\x1b[") else { return false }
+    !d[last..].starts_with("\x1b[0m")
+}
+
+/// Adds a line at the first level that fits in `most` columns. Room for the error markers is set aside first.
+fn fit_line(c: Context, mut w: Out, part: Part, most: u64, has_markers: bool) {
+    let start = w.bytes.len()
+    let room: u64 = 0
+    let level: u64 = 0
+    let fits = false
+    while true {
+        w.bytes.truncate(start)
+        w.is_full = false
+        w.gap = if level >= 15 { 1 } else { 2 }
+        let markers: u64 = 0
+        if has_markers && c.input.is_malformed { markers += w.gap + 5 }
+        if has_markers && c.options.is_bad { markers += w.gap + 5 }
+        room = if most > markers { most - markers } else { 0 }
+        put_line(c, mut w, part, level)
+        fits = !w.is_full && shown_width(w.bytes.view_range(start, w.bytes.len())) <= room
+        if fits || level == MOST_LEVEL { break }
+        level += 1
+    }
+    if !fits {
+        w.bytes.truncate(start + cut_at(w.bytes.view_range(start, w.bytes.len()), room))
+        w.is_full = false
+        if is_colour_open(w.bytes.view_range(start, w.bytes.len())) { off(c, mut w) }
+    }
+    if has_markers {
+        w.is_first = shown_width(w.bytes.view_range(start, w.bytes.len())) == 0
+        if c.input.is_malformed {
+            w.separate()
+            styled(c, mut w, .Red, "!json")
+        }
+        if c.options.is_bad {
+            w.separate()
+            styled(c, mut w, .Red, "!flag")
+        }
+        // Both markers alone can be too wide for the narrowest line.
+        if shown_width(w.bytes.view_range(start, w.bytes.len())) > most {
+            w.bytes.truncate(start)
+            if c.input.is_malformed { styled(c, mut w, .Red, "!json") }
+            if c.input.is_malformed && c.options.is_bad && most >= 11 { w.put(" ") }
+            if c.options.is_bad { styled(c, mut w, .Red, "!flag") }
+        }
+    }
+}
+
+/// One line, or two, each with its newline.
+pub fn render(c: Context) -> std.bytes.Bytes {
+    let w = Out { bytes: std.bytes.Bytes.with_capacity(MOST) }
+    let reserve = 4 + 2 * c.options.padding
+    let most = if c.around.columns > reserve + 10 { c.around.columns - reserve } else { 10 }
+    if c.input.is_malformed && c.input.is_empty() {
+        let markers: u64 = if c.options.is_bad { 11 } else { 5 }
+        if most >= 11 + markers {
+            styled(c, mut w, .Dim, "ggccstatus")
+            w.put(" ")
+        }
+        styled(c, mut w, .Red, "!json")
+        if c.options.is_bad {
+            if most >= markers { w.put(" ") }
+            styled(c, mut w, .Red, "!flag")
+        }
+    } else if c.options.lines >= 2 {
+        fit_line(c, mut w, .Usage, most, false)
+        let end = w.bytes.len()
+        w.put("\n")
+        let start = w.bytes.len()
+        fit_line(c, mut w, .Info, most, true)
+        if w.bytes.len() == start {
+            w.bytes.truncate(end)
+        } else if end == 0 {
+            w.bytes.consume(start)
+        }
+    } else {
+        fit_line(c, mut w, .All, most, true)
+    }
+    if w.bytes.is_empty() { w.put("ggccstatus") }
+    w.bytes.push_byte('\n')
+    let Out { bytes, .. } = move w
+    bytes
+}

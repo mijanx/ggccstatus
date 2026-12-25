@@ -1,0 +1,48 @@
+//! Standard input, however it arrives.
+
+use std::io::{self, Errno};
+use std::os::linux::ppoll;
+
+const MOST: usize = 65536;
+const MOST_WAITS: u32 = 1024;
+
+const EINTR: u16 = 4;
+const EAGAIN: u16 = 11;
+
+/// The first 64 KiB. The rest is read too, so that the writer never waits.
+#[unconfined]
+#[partial]
+pub(crate) fn read_all() -> Vec<u8> {
+    let mut data: Vec<u8> = Vec::new();
+    let mut buffer = [0; MOST];
+    let mut waits: u32 = 0;
+    loop {
+        match io::read(0, &mut buffer) {
+            Ok(0) => return data,
+            Ok(count) => {
+                waits = 0;
+                let room = MOST.saturating_sub(data.len());
+                data.extend_from_slice(buffer.split_at(count.min(room)).0);
+            }
+            Err(Errno(EINTR)) => {}
+            // The parent may have made it non-blocking. That isn't the end of the input.
+            Err(Errno(EAGAIN)) => {
+                if waits >= MOST_WAITS {
+                    return data;
+                }
+                waits += 1;
+                wait();
+            }
+            Err(_) => return data,
+        }
+    }
+}
+
+/// Waits until there is something to read.
+#[unconfined]
+#[partial]
+fn wait() {
+    // Descriptor 0, POLLIN, and room for the answer.
+    let mut entry = [0, 0, 0, 0, 1, 0, 0, 0];
+    let _ = ppoll(&mut entry, 1, None, 0);
+}

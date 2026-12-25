@@ -1,0 +1,6 @@
+/// The same program for tests: GGCC_TEST_NOW sets its clock.
+namespace ggcc.hooks
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    provide { ggcc.git.Sys } { ggcc.run(ggcc.number("GGCC_TEST_NOW")) }
+}

@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+DEPS = [
+    "//statusline",
+    "@rattle//library/std",
+]
+
+rattle_binary(
+    name = "bench_line",
+    deps = DEPS,
+)
+
+# The same proved source, optimized.
+rattle_binary(
+    name = "bench_line.o3",
+    o3 = True,
+    whole_program = True,
+    deps = DEPS,
+)

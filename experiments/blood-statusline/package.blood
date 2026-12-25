@@ -1,0 +1,6 @@
+Package {
+    name: "ggcc"
+    version: "0.1.0"
+    entry: "ggcc.main"
+    ffi: Ffi { symbols: ["geteuid", "stat", "fstat", "open", "read", "close", "ppoll"] }
+}

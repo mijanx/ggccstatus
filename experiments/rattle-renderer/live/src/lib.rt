@@ -1,0 +1,143 @@
+//! The status line as a program: system calls and nothing else. This follows `run` of src/main.zig, and the
+//! Linux half of src/os.zig. Everything that can be a pure function is in `statusline`.
+//!
+//! Its exit status is always 0, since Claude Code hides the line of a program that fails.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod files;
+mod input;
+
+use std::env::{args, var_bytes};
+use std::io;
+use std::io::IsTerminal;
+use std::time::SystemTime;
+use statusline::flags::{self, Action, Options};
+use statusline::{Around, Input, compose, render, scan};
+
+const HELP: &[u8] = b"ggccstatus (Rattle experiment) - status line for Claude Code. Reads the statusline JSON on stdin.
+
+  --lines=1|2          one line (default), or usage on line 1 and the rest on line 2
+  --color=auto|16|256|true|none
+  --segments=a+b+...   any of: ctx 5h 7d model effort profile cwd branch lines elapsed version
+  --bar=0|4..16        bar width in cells for all three bars (default 8, 0 hides them)
+  --ascii              ASCII bars and symbols (names and paths are shown as they are)
+  --padding=0..8       must match \"padding\" in the statusLine setting (default 0)
+  --no-git             do not read .git to find the branch
+  --version, --help
+
+settings.json:  \"statusLine\": { \"type\": \"command\", \"command\": \"/path/to/ggccstatus\" }
+";
+
+const VERSION: &[u8] = b"ggccstatus 1.1.0-rattle-experiment\n";
+
+const MOST_FLAGS: usize = 32;
+
+/// The longest directory that is read from the environment.
+const LONGEST: usize = 1024;
+
+/// A variable that is set. One that is empty isn't.
+#[unconfined]
+fn variable(name: &[u8]) -> Option<&'static [u8]> {
+    match var_bytes(name) {
+        Some(value) => if value.len() > 0 { Some(value) } else { None },
+        None => None,
+    }
+}
+
+/// A directory's variable. One that is too long counts as unset, since a part of it is another directory.
+#[unconfined]
+fn directory(name: &[u8]) -> &'static [u8] {
+    match variable(name) {
+        Some(value) => if value.len() <= LONGEST { value } else { b"" },
+        None => b"",
+    }
+}
+
+#[unconfined]
+pub fn number(name: &[u8]) -> Option<u64> {
+    flags::number(variable(name)?, 18)
+}
+
+#[unconfined]
+#[partial]
+fn now() -> u64 {
+    match SystemTime::UNIX_EPOCH.try_elapsed() {
+        Ok(time) => time.as_secs(),
+        Err(_) => 0,
+    }
+}
+
+#[unconfined]
+#[partial]
+fn print(bytes: &[u8]) {
+    let _ = io::write_all(1, bytes);
+}
+
+/// The branch, from the JSON or from the files of the working directory's repository.
+#[unconfined]
+#[partial]
+fn find_branch(input: &Input, options: &Options) -> Vec<u8> {
+    let mut branch: Vec<u8> = Vec::new();
+    if input.worktree_branch.bytes.len() > 0 {
+        branch.extend_from_slice(&input.worktree_branch.bytes);
+        return branch;
+    }
+    if options.no_git || options.segments / flags::BRANCH % 2 == 0 {
+        return branch;
+    }
+    let from = if input.cwd.bytes.len() > 0 { &input.cwd } else { &input.workspace };
+    if from.bytes.len() == 0 || from.is_cut {
+        return branch;
+    }
+    let git = variable(b"GIT_DIR").unwrap_or(b"");
+    let ceilings = variable(b"GIT_CEILING_DIRECTORIES").unwrap_or(b"");
+    if git.len() > LONGEST || ceilings.len() > LONGEST {
+        return branch;
+    }
+    files::branch(&from.bytes, git, ceilings)
+}
+
+/// The whole program. A test gives it the time.
+#[unconfined]
+#[partial]
+pub fn run(time: Option<u64>) {
+    let mut options = flags::defaults();
+    let mut arguments = args();
+    let _ = arguments.next_bytes();
+    let mut count: usize = 0;
+    while let Some(argument) = arguments.next_bytes() {
+        count = count.saturating_add(1);
+        if count > MOST_FLAGS {
+            options.bad_flag = true;
+            break;
+        }
+        match flags::apply(&mut options, argument) {
+            Action::Render => {}
+            Action::Version => return print(VERSION),
+            Action::Help => return print(HELP),
+        }
+    }
+    // By hand in a terminal, explain instead of waiting for input that never comes.
+    if io::stdin().is_terminal() {
+        return print(HELP);
+    }
+
+    let data = input::read_all();
+    let input = scan(&data);
+    let columns = match number(b"COLUMNS") {
+        Some(columns) => if 0 < columns && columns < 100_000 { (columns % 4294967296) as u32 } else { 80 },
+        None => 80,
+    };
+    let branch = find_branch(&input, &options);
+    let around = Around {
+        now: match time { Some(time) => time, None => now() },
+        columns: columns,
+        no_color: variable(b"NO_COLOR").is_some(),
+        home: directory(b"HOME"),
+        config: directory(b"CLAUDE_CONFIG_DIR"),
+        branch: &branch,
+    };
+    print(&render(&compose(&input, &options, &around)));
+}

@@ -32,6 +32,20 @@ On Linux (Ubuntu 26.04 on an AMD Ryzen AI Max+ 395, through `/bin/sh`, 1000 inte
 | An executable that does nothing | 0.40 ms | 0.10 ms | 0.07 ms | 20 KB | 2 KB |
 | ggccstatus | 0.46 ms | 0.14 ms | 0.11 ms | 172 KB | 59 KB |
 
+### Compared with ports to other languages
+
+As an experiment, the Linux version was also ported to two new languages, [Rattle](https://github.com/anthropics/rattle) and [Blood](https://github.com/anomalyco/blood). Both ports printed the same line as ggccstatus on every random input tried. Same machine as above, 10,000 interleaved runs of each on version 1.1.0, again with other work running, so compare the rows:
+
+| | Median per render | Run directly | CPU time | Peak memory | Size |
+|---|---|---|---|---|---|
+| An executable that does nothing | 0.41 ms | 0.10 ms | 0.07 ms | 16 KB | 2 KB |
+| ggccstatus (Zig) | 0.45 ms | 0.14 ms | 0.12 ms | 172 KB | 59 KB |
+| Rattle port | 0.50 ms | 0.19 ms | 0.17 ms | 336 KB | 189 KB |
+| Blood port, static | 0.51 ms | 0.20 ms | 0.18 ms | 264 KB | 212 KB |
+| Blood port, default build | 0.68 ms | 0.35 ms | 0.34 ms | 2,120 KB | 174 KB |
+
+Most of the difference is in starting the program. The ports are compiled for newer processors (x86-64-v3), ggccstatus for any x86-64. The ports are research only and are not released; [`experiments/`](experiments/README.md) has their code, what was checked and how to repeat this.
+
 The full numbers are in `bench/results/` and the method in `bench/bench.py`; `bash tools/bench-linux.sh` repeats the Linux measurement on your machine.
 
 ## Install

@@ -1,0 +1,136 @@
+//! The files that say which branch is checked out. Only small regular files that belong to this user are read.
+
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read};
+use std::os::linux::geteuid;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+use statusline::git;
+
+const MOST_LEVELS: usize = 32;
+
+/// A pipe that takes a file's place can't hang us.
+const O_NONBLOCK: i32 = 2048;
+
+/// One byte more than the largest file, so a larger one is refused and not cut.
+const BUFFER: usize = git::LARGEST_GIT_FILE + 1;
+
+#[derive(Drop)]
+enum Found {
+    Nothing,
+    Directory,
+    Other,
+    Content(Vec<u8>),
+}
+
+#[unconfined]
+#[partial]
+fn read(path: &[u8]) -> Found {
+    if path.len() == 0 {
+        return Found::Other;
+    }
+    let path = Path::new(OsStr::from_bytes(path));
+    let me = geteuid();
+    let status = match fs::metadata(path) {
+        Ok(status) => status,
+        Err(error) => return match error.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory => Found::Nothing,
+            _ => Found::Other,
+        },
+    };
+    // Like git, we don't trust a repository that is someone else's.
+    if status.uid() as isize != me {
+        return Found::Other;
+    }
+    if status.is_dir() {
+        return Found::Directory;
+    }
+    if !status.is_file() {
+        return Found::Other;
+    }
+    let mut file = match OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path) {
+        Ok(file) => file,
+        Err(_) => return Found::Other,
+    };
+    match file.metadata() {
+        Ok(opened) => {
+            if opened.uid() as isize != me || !opened.is_file() {
+                return Found::Other;
+            }
+            read_once(&mut file, opened.size())
+        }
+        Err(_) => Found::Other,
+    }
+}
+
+/// One read is enough for a local file this small. A short one would cut the branch's name.
+#[unconfined]
+#[partial]
+fn read_once(file: &mut File, size: u64) -> Found {
+    let mut buffer = [0; BUFFER];
+    let count = match file.read(&mut buffer) {
+        Ok(count) => count,
+        Err(_) => return Found::Other,
+    };
+    if count < BUFFER && count as u64 != size {
+        return Found::Other;
+    }
+    let mut content: Vec<u8> = Vec::new();
+    content.extend_from_slice(buffer.split_at(count.min(BUFFER)).0);
+    Found::Content(content)
+}
+
+#[unconfined]
+#[partial]
+fn branch_of(directory: &[u8]) -> Vec<u8> {
+    let mut branch: Vec<u8> = Vec::new();
+    if let Found::Content(content) = read(&git::join(directory, b"HEAD")) {
+        branch.extend_from_slice(git::branch(&content));
+    }
+    branch
+}
+
+#[unconfined]
+#[partial]
+fn branch_from(directory: &[u8], named: &[u8]) -> Vec<u8> {
+    if git::is_absolute(named) {
+        return branch_of(named);
+    }
+    // Empty if it is too long. Then there is no branch, and not the one that /HEAD names.
+    let path = git::join(directory, named);
+    if path.len() == 0 { Vec::new() } else { branch_of(&path) }
+}
+
+/// The branch of the repository that holds a directory, or nothing. The variables are GIT_DIR and
+/// GIT_CEILING_DIRECTORIES.
+#[unconfined]
+#[partial]
+pub(crate) fn branch(directory: &[u8], git_directory: &[u8], ceilings: &[u8]) -> Vec<u8> {
+    if !git::is_absolute(directory) {
+        return Vec::new();
+    }
+    let mut directory = git::without_slashes(directory);
+    if git_directory.len() > 0 {
+        return branch_from(directory, git_directory);
+    }
+    for _level in 0..MOST_LEVELS {
+        let path = git::join(directory, b".git");
+        match read(&path) {
+            Found::Directory => return branch_of(&path),
+            Found::Content(content) => {
+                let named = git::named_directory(&content);
+                return if named.len() == 0 { Vec::new() } else { branch_from(directory, named) };
+            }
+            Found::Other => return Vec::new(),
+            Found::Nothing => {}
+        }
+        let above = git::parent(directory);
+        if above.len() == 0 || git::is_ceiling(ceilings, above) {
+            break;
+        }
+        directory = above;
+    }
+    Vec::new()
+}

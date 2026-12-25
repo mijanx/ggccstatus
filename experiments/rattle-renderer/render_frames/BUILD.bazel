@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A proved build: it fails unless AnTT accepts every proof of the program and what it uses.
+rattle_binary(
+    name = "render_frames",
+    deps = [
+        "//statusline",
+        "@rattle//library/std",
+    ],
+)

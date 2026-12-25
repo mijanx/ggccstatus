@@ -1,0 +1,120 @@
+/// Command-line flags. A port of src/flags.zig: a bad flag changes nothing but `is_bad`.
+namespace ggcc.flags
+
+@derive(Copy, Eq)
+pub enum Color { Auto, Sixteen, Many, Full, Off }
+
+pub const CONTEXT: u64 = 1
+pub const FIVE: u64 = 2
+pub const WEEK: u64 = 4
+pub const MODEL: u64 = 8
+pub const EFFORT: u64 = 16
+pub const PROFILE: u64 = 32
+pub const CWD: u64 = 64
+pub const BRANCH: u64 = 128
+pub const LINES: u64 = 256
+pub const ELAPSED: u64 = 512
+pub const VERSION: u64 = 1024
+
+/// The name at index i is the bit 1 << i.
+const NAMES: [str; 11] = ["ctx", "5h", "7d", "model", "effort", "profile", "cwd", "branch", "lines", "elapsed", "version"]
+
+@derive(Copy)
+pub struct Options {
+    pub lines: u64 = 1
+    pub color: Color = .Auto
+    pub segments: u64 = 2047
+    pub bar: u64 = 8
+    pub is_ascii: bool = false
+    pub padding: u64 = 0
+    pub no_git: bool = false
+    pub is_bad: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Action { Render, Version, Help }
+
+/// A number of at most `most` digits.
+pub fn number(d: [u8], most: u64) -> Option<u64> {
+    if d.is_empty() || d.len() > most { return .None }
+    let x: u64 = 0
+    for c in d {
+        if c < '0' || c > '9' { return .None }
+        x = x * 10 + (c - '0').to_u64()
+    }
+    .Some(x)
+}
+
+fn segments(value: [u8]) -> Option<u64> {
+    let mask: u64 = 0
+    let start: u64 = 0
+    while start <= value.len() {
+        let end = std.bytes.find_byte(value, start, value.len(), '+')
+        let bit: u64 = 0
+        for i in 0..NAMES.len() {
+            if value[start..end].eq(NAMES[i]) { bit = 1 << i }
+        }
+        if bit == 0 { return .None }
+        mask |= bit
+        start = end + 1
+    }
+    .Some(mask)
+}
+
+fn set(mut options: Options, name: [u8], value: [u8]) -> bool {
+    if name.eq("lines") {
+        if value.eq("1") { options.lines = 1 } else if value.eq("2") { options.lines = 2 } else { return false }
+    } else if name.eq("color") {
+        options.color = if value.eq("auto") {
+            .Auto
+        } else if value.eq("16") {
+            .Sixteen
+        } else if value.eq("256") {
+            .Many
+        } else if value.eq("true") {
+            .Full
+        } else if value.eq("none") {
+            .Off
+        } else {
+            return false
+        }
+    } else if name.eq("segments") {
+        let .Some(mask) = segments(value) else { return false }
+        options.segments = mask
+    } else if name.eq("bar") {
+        let .Some(n) = number(value, 4) else { return false }
+        if n != 0 && (n < 4 || n > 16) { return false }
+        options.bar = n
+    } else if name.eq("padding") {
+        let .Some(n) = number(value, 4) else { return false }
+        if n > 8 { return false }
+        options.padding = n
+    } else {
+        return false
+    }
+    true
+}
+
+/// Applies one argument.
+pub fn apply(mut options: Options, argument: [u8]) -> Action {
+    if argument.len() < 3 || argument.len() > 128 || !argument.starts_with("--") {
+        options.is_bad = true
+        return .Render
+    }
+    let body = argument[2..]
+    let equals = std.bytes.find_byte(body, 0, body.len(), '=')
+    if equals < body.len() {
+        if !set(mut options, body[..equals], body[equals + 1..]) { options.is_bad = true }
+    } else if body.eq("ascii") {
+        options.is_ascii = true
+    } else if body.eq("no-git") {
+        options.no_git = true
+    } else if body.eq("version") {
+        return .Version
+    } else if body.eq("help") {
+        return .Help
+    } else {
+        options.is_bad = true
+    }
+    .Render
+}

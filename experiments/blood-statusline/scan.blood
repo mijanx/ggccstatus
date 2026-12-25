@@ -1,0 +1,517 @@
+/// Reads the JSON that Claude Code sends. A port of src/scan.zig: one pass, a fixed set of paths, the rest skipped.
+namespace ggcc.scan
+
+/// The document is not JSON, or it was cut short.
+pub struct Malformed {}
+
+/// A string of at most `most` bytes, cut between characters.
+pub struct Text {
+    pub bytes: std.bytes.Bytes
+    most: u64
+    pub is_cut: bool = false
+    /// It was read up to its closing quote.
+    is_whole: bool = false
+}
+
+fn Text.new(most: u64) -> Text { Text { bytes: std.bytes.Bytes.new(), most } }
+
+pub fn Text.has(t: Text) -> bool { t.is_whole && t.bytes.len() > 0 }
+
+fn Text.clear(mut t: Text) {
+    t.bytes.clear()
+    t.is_cut = false
+    t.is_whole = false
+}
+
+/// Appends a whole character, or nothing from the first one that doesn't fit.
+fn Text.append(mut t: Text, character: [u8]) {
+    if t.is_cut { return }
+    if t.bytes.len() + character.len() > t.most {
+        t.is_cut = true
+    } else {
+        t.bytes.push_bytes(character)
+    }
+}
+
+pub struct Input {
+    pub context: Option<u64> = .None
+    pub five: Option<u64> = .None
+    pub five_reset: Option<i64> = .None
+    pub week: Option<u64> = .None
+    pub week_reset: Option<i64> = .None
+    pub model_name: Text
+    pub model_id: Text
+    pub effort: Text
+    pub version: Text
+    pub cwd: Text
+    pub workspace: Text
+    pub worktree_branch: Text
+    pub added: Option<u64> = .None
+    pub removed: Option<u64> = .None
+    pub duration: Option<u64> = .None
+    /// Fields read before the error are kept.
+    pub is_malformed: bool = false
+}
+
+/// No field at all was read.
+pub fn Input.is_empty(input: Input) -> bool {
+    input.context.is_none() && input.five.is_none() && input.five_reset.is_none() && input.week.is_none() &&
+        input.week_reset.is_none() && !input.model_name.has() && !input.model_id.has() && !input.effort.has() &&
+        !input.version.has() && !input.cwd.has() && !input.workspace.has() && !input.worktree_branch.has() &&
+        input.added.is_none() && input.removed.is_none() && input.duration.is_none()
+}
+
+const MOST_DEPTH: u64 = 16
+
+/// What a byte isn't: the end of the data.
+const END: u32 = 256
+
+@inline
+fn peek(d: [u8], at: u64) -> u32 { if at < d.len() { d[at].to_u32() } else { END } }
+
+@inline
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+fn skip_space(d: [u8], mut at: u64) {
+    while at < d.len() {
+        match d[at] {
+            ' ' | '\t' | '\n' | '\r' => at += 1,
+            _ => return,
+        }
+    }
+}
+
+fn expect(d: [u8], mut at: u64, c: u32) fails { Malformed } {
+    if peek(d, at) != c { fail Malformed {} }
+    at += 1
+}
+
+/// Goes past a string.
+fn skip_string(d: [u8], mut at: u64) fails { Malformed } {
+    expect(d, mut at, '"')?
+    while at < d.len() {
+        let c = d[at]
+        at += 1
+        if c == '"' { return }
+        if c == '\\' {
+            if at >= d.len() { fail Malformed {} }
+            at += 1
+        }
+    }
+    fail Malformed {}
+}
+
+/// Goes past any value. In a list or an object it only counts brackets.
+fn skip_value(d: [u8], mut at: u64, depth: u64) fails { Malformed } {
+    skip_space(d, mut at)
+    let c = peek(d, at)
+    if c == '"' {
+        skip_string(d, mut at)?
+        return
+    }
+    if c == '{' || c == '[' {
+        let nest: u64 = 0
+        while at < d.len() {
+            match d[at] {
+                '"' => {
+                    skip_string(d, mut at)?
+                    continue
+                }
+                '{' | '[' => {
+                    nest += 1
+                    if depth + nest > MOST_DEPTH { fail Malformed {} }
+                }
+                '}' | ']' => {
+                    nest -= 1
+                    if nest == 0 {
+                        at += 1
+                        return
+                    }
+                }
+                _ => {}
+            }
+            at += 1
+        }
+        fail Malformed {}
+    }
+    let start = at
+    while at < d.len() {
+        match d[at] {
+            ',' | '}' | ']' | ' ' | '\t' | '\n' | '\r' => break,
+            '"' | '{' | '[' | ':' => fail Malformed {},
+            _ => at += 1,
+        }
+    }
+    if at == start { fail Malformed {} }
+}
+
+const POWERS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+]
+
+fn scale(digits: u64, power: i64) -> f64 {
+    if digits == 0 || power < -400 { return 0.0 }
+    let x = digits.to_f64()
+    if power > 400 { return std.f64.INFINITY }
+    let left = power
+    while left > 22 {
+        x *= 1e22
+        left -= 22
+    }
+    while left < -22 {
+        x /= 1e22
+        left += 22
+    }
+    if left >= 0 { x * POWERS[left.to_u64()] } else { x / POWERS[(-left).to_u64()] }
+}
+
+/// A number, or nothing if the value is something else.
+fn number(d: [u8], mut at: u64, depth: u64) -> Option<f64> fails { Malformed } {
+    skip_space(d, mut at)
+    let first = peek(d, at)
+    if first != '-' && !is_digit(first) {
+        skip_value(d, mut at, depth)?
+        return .None
+    }
+    if first == '-' { at += 1 }
+    // 19 digits fit exactly. Then one multiplication or division rounds correctly.
+    let digits: u64 = 0
+    let kept: u64 = 0
+    let power: i64 = 0
+    let start = at
+    while is_digit(peek(d, at)) {
+        if kept < 19 {
+            digits = digits * 10 + (d[at] - '0').to_u64()
+            if digits != 0 { kept += 1 }
+        } else if power < 100_000 {
+            power += 1
+        }
+        at += 1
+    }
+    if at == start { fail Malformed {} }
+    if peek(d, at) == '.' {
+        at += 1
+        let from = at
+        while is_digit(peek(d, at)) {
+            if kept < 19 {
+                digits = digits * 10 + (d[at] - '0').to_u64()
+                if digits != 0 { kept += 1 }
+                if power > -100_000 { power -= 1 }
+            }
+            at += 1
+        }
+        if at == from { fail Malformed {} }
+    }
+    if peek(d, at) == 'e' || peek(d, at) == 'E' {
+        at += 1
+        let is_negative = peek(d, at) == '-'
+        if is_negative || peek(d, at) == '+' { at += 1 }
+        let exponent: i64 = 0
+        let from = at
+        while is_digit(peek(d, at)) {
+            if exponent < 100_000 { exponent = exponent * 10 + (d[at] - '0').to_i64() }
+            at += 1
+        }
+        if at == from { fail Malformed {} }
+        if is_negative { power -= exponent } else { power += exponent }
+    }
+    let x = scale(digits, power)
+    if at < d.len() {
+        match d[at] {
+            ',' | '}' | ']' | ' ' | '\t' | '\n' | '\r' => {}
+            _ => fail Malformed {},
+        }
+    }
+    .Some(if first == '-' { -x } else { x })
+}
+
+fn hex(d: [u8], mut at: u64) -> u32 fails { Malformed } {
+    if d.len() - at < 4 { fail Malformed {} }
+    let value: u32 = 0
+    for i in at..at + 4 {
+        let c = d[i].to_u32()
+        let digit: u32 = if is_digit(c) {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            fail Malformed {}
+        }
+        value = value * 16 + digit
+    }
+    at += 4
+    value
+}
+
+/// The code point after `\u`. A pair is joined, and half a pair becomes U+FFFD.
+fn escaped(d: [u8], mut at: u64) -> u32 fails { Malformed } {
+    let high = hex(d, mut at)?
+    if high >= 0xDC00 && high <= 0xDFFF { return 0xFFFD }
+    if high < 0xD800 || high > 0xDFFF { return high }
+    if d.len() - at >= 6 && d[at] == '\\' && d[at + 1] == 'u' {
+        let next = at + 2
+        let low = hex(d, mut next)?
+        if low >= 0xDC00 && low <= 0xDFFF {
+            at = next
+            return 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+        }
+    }
+    0xFFFD
+}
+
+/// Puts a string in `into`, which stays empty if the value is something else.
+fn string(d: [u8], mut at: u64, depth: u64, mut into: Text) fails { Malformed } {
+    into.clear()
+    skip_space(d, mut at)
+    if peek(d, at) != '"' {
+        skip_value(d, mut at, depth)?
+        return
+    }
+    at += 1
+    while at < d.len() {
+        let c = d[at]
+        if c == '"' {
+            at += 1
+            into.is_whole = true
+            return
+        }
+        if c == '\\' {
+            at += 1
+            let e = peek(d, at)
+            at += 1
+            if e == 'u' {
+                let utf8 = encode(escaped(d, mut at)?)
+                into.append(utf8.bytes[..utf8.size])
+                continue
+            }
+            let plain: u8 = if e == '"' || e == '\\' || e == '/' {
+                e.to_u8()
+            } else if e == 'b' {
+                8
+            } else if e == 'f' {
+                12
+            } else if e == 'n' {
+                '\n'
+            } else if e == 'r' {
+                '\r'
+            } else if e == 't' {
+                '\t'
+            } else {
+                fail Malformed {}
+            }
+            into.append([plain])
+            continue
+        }
+        // A whole character, or a stray byte that the renderer deals with.
+        let end = at + 1
+        if c >= 0x80 {
+            let size: u64 = if c & 0xE0 == 0xC0 { 2 } else if c & 0xF0 == 0xE0 { 3 } else if c & 0xF8 == 0xF0 { 4 } else { 1 }
+            while end < d.len() && end - at < size && d[end] & 0xC0 == 0x80 { end += 1 }
+        }
+        into.append(d[at..end])
+        at = end
+    }
+    fail Malformed {}
+}
+
+@derive(Copy)
+pub struct Utf8 {
+    pub bytes: [u8; 4]
+    pub size: u64
+}
+
+pub fn encode(code: u32) -> Utf8 {
+    if code < 0x80 {
+        Utf8 { bytes: [code.to_u8(), 0, 0, 0], size: 1 }
+    } else if code < 0x800 {
+        Utf8 { bytes: [(0xC0 | code >> 6).to_u8(), (0x80 | code & 0x3F).to_u8(), 0, 0], size: 2 }
+    } else if code < 0x10000 {
+        Utf8 { bytes: [(0xE0 | code >> 12).to_u8(), (0x80 | code >> 6 & 0x3F).to_u8(), (0x80 | code & 0x3F).to_u8(), 0], size: 3 }
+    } else {
+        Utf8 {
+            bytes: [
+                (0xF0 | code >> 18).to_u8(), (0x80 | code >> 12 & 0x3F).to_u8(), (0x80 | code >> 6 & 0x3F).to_u8(), (0x80 | code & 0x3F).to_u8(),
+            ],
+            size: 4,
+        }
+    }
+}
+
+/// Rounded, and at most 100.
+fn percent(x: Option<f64>) -> Option<u64> {
+    let .Some(x) = x else { return .None }
+    if !(x >= 0.0) || !x.is_finite() { return .None }
+    if x >= 100.0 { .Some(100) } else { .Some((x + 0.5).floor().to_u64()) }
+}
+
+fn count(x: Option<f64>) -> Option<u64> {
+    let .Some(x) = x else { return .None }
+    if !(x >= 0.0) || x > 1e15 { .None } else { .Some((x + 0.5).floor().to_u64()) }
+}
+
+fn time(x: Option<f64>) -> Option<i64> {
+    let .Some(x) = x else { return .None }
+    if !(x > 0.0) || x > 1e12 { .None } else { .Some((x + 0.5).floor().to_i64()) }
+}
+
+/// Which object is being read.
+@derive(Copy, Eq)
+enum Place { Root, Model, Effort, Workspace, Worktree, Cost, Context, Limits, Five, Week }
+
+/// Reads an object's members. Another value is skipped.
+fn object(d: [u8], mut at: u64, depth: u64, place: Place, mut input: Input) fails { Malformed } {
+    skip_space(d, mut at)
+    if peek(d, at) != '{' {
+        skip_value(d, mut at, depth)?
+        return
+    }
+    if depth >= MOST_DEPTH { fail Malformed {} }
+    at += 1
+    skip_space(d, mut at)
+    if peek(d, at) == '}' {
+        at += 1
+        return
+    }
+    while true {
+        skip_space(d, mut at)
+        let start = at + 1
+        skip_string(d, mut at)?
+        let end = at - 1
+        skip_space(d, mut at)
+        expect(d, mut at, ':')?
+        skip_space(d, mut at)
+        member(d, mut at, depth + 1, place, d[start..end], mut input)?
+        skip_space(d, mut at)
+        let c = peek(d, at)
+        at += 1
+        if c == '}' { return }
+        if c != ',' { fail Malformed {} }
+    }
+}
+
+/// Reads one member's value. The last of several with one name counts, even if it is of the wrong type.
+fn member(d: [u8], mut at: u64, depth: u64, place: Place, key: [u8], mut input: Input) fails { Malformed } {
+    match place {
+        .Root => {
+            if key.eq("cwd") {
+                string(d, mut at, depth, mut input.cwd)?
+            } else if key.eq("version") {
+                string(d, mut at, depth, mut input.version)?
+            } else if key.eq("model") {
+                input.model_name.clear()
+                input.model_id.clear()
+                object(d, mut at, depth, .Model, mut input)?
+            } else if key.eq("effort") {
+                input.effort.clear()
+                object(d, mut at, depth, .Effort, mut input)?
+            } else if key.eq("workspace") {
+                input.workspace.clear()
+                object(d, mut at, depth, .Workspace, mut input)?
+            } else if key.eq("worktree") {
+                input.worktree_branch.clear()
+                object(d, mut at, depth, .Worktree, mut input)?
+            } else if key.eq("cost") {
+                input.added = .None
+                input.removed = .None
+                input.duration = .None
+                object(d, mut at, depth, .Cost, mut input)?
+            } else if key.eq("context_window") {
+                input.context = .None
+                object(d, mut at, depth, .Context, mut input)?
+            } else if key.eq("rate_limits") {
+                input.five = .None
+                input.five_reset = .None
+                input.week = .None
+                input.week_reset = .None
+                object(d, mut at, depth, .Limits, mut input)?
+            } else {
+                skip_value(d, mut at, depth)?
+            }
+        }
+        .Model => {
+            if key.eq("display_name") {
+                string(d, mut at, depth, mut input.model_name)?
+            } else if key.eq("id") {
+                string(d, mut at, depth, mut input.model_id)?
+            } else {
+                skip_value(d, mut at, depth)?
+            }
+        }
+        .Effort => if key.eq("level") { string(d, mut at, depth, mut input.effort)? } else { skip_value(d, mut at, depth)? },
+        .Workspace => if key.eq("current_dir") { string(d, mut at, depth, mut input.workspace)? } else { skip_value(d, mut at, depth)? },
+        .Worktree => if key.eq("branch") { string(d, mut at, depth, mut input.worktree_branch)? } else { skip_value(d, mut at, depth)? },
+        .Cost => {
+            if key.eq("total_lines_added") {
+                input.added = count(number(d, mut at, depth)?)
+            } else if key.eq("total_lines_removed") {
+                input.removed = count(number(d, mut at, depth)?)
+            } else if key.eq("total_duration_ms") {
+                input.duration = count(number(d, mut at, depth)?)
+            } else {
+                skip_value(d, mut at, depth)?
+            }
+        }
+        .Context => if key.eq("used_percentage") { input.context = percent(number(d, mut at, depth)?) } else { skip_value(d, mut at, depth)? },
+        .Limits => {
+            if key.eq("five_hour") {
+                input.five = .None
+                input.five_reset = .None
+                object(d, mut at, depth, .Five, mut input)?
+            } else if key.eq("seven_day") {
+                input.week = .None
+                input.week_reset = .None
+                object(d, mut at, depth, .Week, mut input)?
+            } else {
+                skip_value(d, mut at, depth)?
+            }
+        }
+        .Five => {
+            if key.eq("used_percentage") {
+                input.five = percent(number(d, mut at, depth)?)
+            } else if key.eq("resets_at") {
+                input.five_reset = time(number(d, mut at, depth)?)
+            } else {
+                skip_value(d, mut at, depth)?
+            }
+        }
+        .Week => {
+            if key.eq("used_percentage") {
+                input.week = percent(number(d, mut at, depth)?)
+            } else if key.eq("resets_at") {
+                input.week_reset = time(number(d, mut at, depth)?)
+            } else {
+                skip_value(d, mut at, depth)?
+            }
+        }
+    }
+}
+
+/// Reads the whole document. A problem only sets `is_malformed`.
+pub fn scan(d: [u8]) -> Input {
+    let input = Input {
+        model_name: Text.new(48),
+        model_id: Text.new(48),
+        effort: Text.new(8),
+        version: Text.new(24),
+        cwd: Text.new(1024),
+        workspace: Text.new(1024),
+        worktree_branch: Text.new(128),
+    }
+    let at: u64 = if d.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 }
+    skip_space(d, mut at)
+    if peek(d, at) != '{' {
+        input.is_malformed = true
+        return input
+    }
+    let is_good = try {
+        object(d, mut at, 0, .Root, mut input)?
+        true
+    } catch {
+        Malformed {} => false,
+    }
+    skip_space(d, mut at)
+    if !is_good || at != d.len() { input.is_malformed = true }
+    input
+}
