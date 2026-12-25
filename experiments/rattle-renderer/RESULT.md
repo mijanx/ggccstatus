@@ -10,7 +10,7 @@ December 2026, compared with ggccstatus 1.1.0. Research only: the Zig program is
 - `live/` and `ggccstatus/`: the program that Claude Code can run. It adds only system calls: standard input, environment, clock, the files that name the branch, and output. `ggccstatus.o3` is the same source, optimized.
 - `render_frames/`, `ggccstatus_hooks/` and `bench_line/`: programs for the tests and the benchmark.
 
-Rattle code 2,665 lines, specification 183, proofs 409. Linux x86-64 only.
+Rattle code 2,670 lines, specification 183, proofs 409. Linux on x86-64-v3 (AVX2) only.
 
 ## What was proved
 
@@ -39,7 +39,7 @@ Read `statusline/specs/Terminal.antt` (92 lines) and `Tables.antt` (21) to judge
 
 ## What it relies on
 
-By Rattle's own threat model: AnTT's kernel, elaborator and cache; the front end that turns source into MIR, which is known to miscompile some programs silently; the semantics and the standard library's contracts; the x86-64-v3 and Linux 6.18 models (the tests ran on 7.0); the driver; the `rattle` executable, which is itself unverified; and Bazel. Rattle is an unmaintained preview with known soundness holes and no security audit.
+By Rattle's own threat model: AnTT's kernel, elaborator and cache; the front end that turns source into MIR, which is known to miscompile some programs silently; the semantics and the standard library's contracts; the x86-64-v3 and Linux 6.18 models (the tests ran on 7.0); the driver; the `rattle` executable, which is itself unverified; and Bazel. The proofs also assume that descriptors 0 to 2 are open at the start and that the program opens no special file. A `HEAD` that links to `/proc/self/mem` breaks the second: the program opens it for reading, as the Zig one does. The read fails, and no branch is shown. Rattle is an unmaintained preview with known soundness holes and no security audit.
 
 ## Checks that ran
 
@@ -51,13 +51,18 @@ By Rattle's own threat model: AnTT's kernel, elaborator and cache; the front end
 | Random frames against Zig, 12 seeds of 50,000 | 600,000 of 600,000 equal |
 | Every code point, U+0000 to U+10FFFF, against Zig | All equal |
 | 15 versions broken on purpose (`refuses.py`) | All refused; the unbroken copy builds |
-| Malformed frames: 5,000 random and 4 by hand (on the 1.0.1 port) | All refused with status 2, no crash |
-| Whole programs, Rattle against Zig, on random and damaged JSON, flags, environments and repositories (`compare_live.py`) | 60,000 of 60,000 equal |
+| Malformed frames: 5,000 random and 4 by hand | All refused with status 2, no crash |
+| Whole programs, Rattle against Zig, on random and damaged JSON, flags, environments and repositories (`compare_live.py`), both builds | 60,000 of 60,000 equal, but for the program's name in `--help` and `--version` |
+| A relative `GIT_DIR` that makes the path too long (`../long_git_dir.sh`) | No branch, as in Zig |
 | The repository's end-to-end suite on the proved programs, both builds (`e2e.py`) | 243 of 245 pass. The other two trigger a panic by a test hook, which Rattle's has not |
-| A HEAD file that belongs to root | Never opened, by either program (checked on the 1.0.1 port) |
+| A HEAD file that belongs to root | Never opened, by either program |
 | Zig suite, `tools/test.sh` | 52 of 52 passed |
 
 The proof also found a flaw in the port. The room left for a second line was `(ROOM - 1) - out.len()`, which underflows if the first line is exactly 4,080 bytes. The tests had all passed with it. I doubt that a real first line can get that long. It is fixed, and `refuses.py` keeps the old version as a case.
+
+A review found another, which neither the proof nor the random runs had caught: with a relative `GIT_DIR` that makes the path too long, the port read `/HEAD` and could show that branch. It is fixed too, and `long_git_dir.sh` checks it. The proof doesn't cover it, because it says nothing about which branch is right.
+
+The end-to-end suite ran without `GGCC_E2E_SUDO=1`, so its own checks of repositories that belong to another user did not run.
 
 ## Speed
 
@@ -70,12 +75,13 @@ The numbers are in [`../README.md`](../README.md). Rattle's pure work is slower 
 - `state-internal-panic` is the one golden file left out. It is a constant of Zig's panic handler, not a rendering.
 - An automounted folder may be mounted when its branch is looked up. Zig asks Linux not to.
 - There is no fallback line for a panic, because there is no panic.
+- If whatever reads the output has already gone, Rattle's program exits with status 0. Zig's is ended by SIGPIPE.
 
 It has not been run inside Claude Code itself, only the same command through `/bin/sh` with Claude Code's JSON.
 
 ## Run it again
 
-`bash setup.sh WORKSPACE` builds the Rattle toolchain in a private folder: hours of work, about 20 GB, nothing installed globally. It records the steps taken, but has not been run from start to finish. Then, in this folder:
+`bash setup.sh WORKSPACE` builds the Rattle toolchain in a private folder: hours of work, about 20 GB of disk and 32 GiB of memory, nothing installed globally. It records the steps taken, but has not been run from start to finish. Then, in this folder:
 
 ```sh
 source WORKSPACE/env.sh     # changes HOME and PATH, so use a separate shell
@@ -90,9 +96,12 @@ In an ordinary shell, in the repository's root:
 ```sh
 bash tools/build.sh
 R=experiments/rattle-renderer
-python3 -I $R/differential.py $R/bazel-bin/render_frames/render_frames --random 50000 --seeds 1,2,3,4,5,6 --codepoints
-python3 -I $R/e2e.py $R/bazel-bin/ggccstatus/ggccstatus $R/bazel-bin/ggccstatus_hooks/ggccstatus_hooks
-python3 -I $R/compare_live.py $R/bazel-bin/ggccstatus_hooks/ggccstatus_hooks zig-out/bin/ggccstatus-testhooks
+python3 -I $R/differential.py $R/bazel-bin/render_frames/render_frames --random 50000 --seeds 1,2,3,4,5,6,7,8,9,10,11,12 --codepoints
+bash experiments/long_git_dir.sh $R/bazel-bin/ggccstatus/ggccstatus $R/bazel-bin/ggccstatus/ggccstatus.o3
+for o in "" .o3; do
+  python3 -I $R/e2e.py $R/bazel-bin/ggccstatus/ggccstatus$o $R/bazel-bin/ggccstatus_hooks/ggccstatus_hooks$o
+  python3 -I $R/compare_live.py $R/bazel-bin/ggccstatus_hooks/ggccstatus_hooks$o zig-out/bin/ggccstatus-testhooks --count 30000
+done
 ```
 
 Rattle is https://github.com/anthropics/rattle, commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.

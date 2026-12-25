@@ -44,7 +44,7 @@ As an experiment, the Linux version was also ported to two new languages, [Rattl
 | Blood port, static | 0.51 ms | 0.20 ms | 0.18 ms | 264 KB | 212 KB |
 | Blood port, default build | 0.68 ms | 0.35 ms | 0.34 ms | 2,120 KB | 174 KB |
 
-Most of the difference is in starting the program. The ports are research only and are not released; [`experiments/`](experiments/README.md) has their code, what was checked and how to repeat this.
+Most of the difference is in starting the program. The ports are compiled for newer processors (x86-64-v3), ggccstatus for any x86-64. The ports are research only and are not released; [`experiments/`](experiments/README.md) has their code, what was checked and how to repeat this.
 
 The full numbers are in `bench/results/` and the method in `bench/bench.py`; `bash tools/bench-linux.sh` repeats the Linux measurement on your machine.
 

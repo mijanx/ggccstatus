@@ -21,6 +21,14 @@ cp "$blood/static" "$work/bin/blood-static"; cp "$blood/ggccstatus" "$work/bin/b
 chmod u+w "$work"/bin/*
 { date -u +%Y-%m-%dT%H:%M:%SZ; uname -srm; sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1
   echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"; (cd "$work/bin"; sha256sum *; wc -c *); } > "$out/host.txt"
+# All must print the same line. The countdowns may move between two programs, so there is a second and a third try.
+for name in in-repo no-repo-deep; do
+  for try in 1 2 3; do
+    lines="$(for p in zig rattle blood-static blood-default; do COLUMNS=200 "$work/bin/$p" < "$work/$name.json"; done | sort -u | wc -l)"
+    [ "$lines" = 1 ] && break
+  done
+  [ "$lines" = 1 ] || { echo "the programs print different lines for $name.json" >&2; exit 1; }
+done
 for case in in-repo:bench-branch no-repo-deep:Fable; do
   name="${case%%:*}"; text="${case#*:}"; args=(--candidate "empty=$work/bin/empty")
   for p in zig rattle blood-static blood-default; do

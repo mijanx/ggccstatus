@@ -3,6 +3,7 @@
   python3 -I compare_live.py PORT_HOOKS ZIG_HOOKS [--count N] [--seed S] [--jobs J]
 
 Both are the test builds, whose clock GGCC_TEST_NOW sets. Exits 1 if any output, error output or status differs.
+For --help and --version, where the programs name themselves differently, only the start of the output is compared.
 """
 import argparse
 import json
@@ -82,7 +83,10 @@ def document(r, folders):
         with open(os.path.join(FIXTURES, r.choice(sorted(os.listdir(FIXTURES)))), "rb") as file:
             data = file.read()
     else:
-        window = lambda r: section(r, [("used_percentage", number), ("resets_at", lambda r: repr(NOW + r.randrange(-100, 700000)) if r.random() < .7 else number(r))])
+        # Half of the good reset times are near the edges of the two windows, where the pace marker and the countdown change.
+        near = lambda r: r.choice([0, 0, 9000, 18000, 18060, 302400, 604800, 604860]) + r.randrange(-130, 131)
+        reset = lambda r: repr(NOW + r.choice([near(r), r.randrange(-100, r.choice([18100, 700000]))])) if r.random() < .8 else number(r)
+        window = lambda r: section(r, [("used_percentage", number), ("resets_at", reset)])
         path = lambda r: json.dumps(r.choice(folders)) if r.random() < .7 else text(r)
         data = section(r, [
             ("cwd", path), ("version", text), ("model", lambda r: section(r, [("id", text), ("display_name", text)])),
@@ -121,7 +125,7 @@ def environment(r, folders):
         env["COLUMNS"] = r.choice([str(r.randrange(1, 220)), "200", "0", "banana", "99999", "100000", "0080", "", "1" * 19])
     for name, values, chance in (("NO_COLOR", ["1", "", "x" * 50], .3), ("HOME", [*folders, "", "/", "/" + "h" * 1100], .7),
                                  ("CLAUDE_CONFIG_DIR", ["/x/.claude", "/x/.claude-work", "/y/other/", "", "/", "/z/.claude-é"], .5),
-                                 ("GIT_DIR", [".git", "", *folders, folders[0] + "/.git", "/nowhere", "g" * 1100], .15),
+                                 ("GIT_DIR", [".git", "", *folders, folders[0] + "/.git", "/nowhere", "g" * 1100, "g" * r.randrange(960, 1024)], .15),
                                  ("GIT_CEILING_DIRECTORIES", [folders[0], ":".join(folders[:3]), folders[1] + "/", "", "relative", "/" + "c" * 1100], .3)):
         if r.random() < chance:
             env[name] = r.choice([value for value in values if "\0" not in value])
@@ -177,8 +181,9 @@ def main():
             data, arguments, env = document(r, folders), flags(r), environment(r, folders)
             results = [subprocess.run([p, *arguments], input=data, capture_output=True, env=env, timeout=30) for p in programs]
             (a, b) = [(p.returncode, p.stdout, p.stderr) for p in results]
-            same = a == b or (a[1][:22], b[1][:16]) in NAMES
-            return same, (b"!json" in b[1], b"!flag" in b[1], bool(b[1])), None if same else (index, arguments, env, data, a, b)
+            named = (a[1][:22], b[1][:16]) in NAMES
+            same = a == b or named and (a[0], a[2]) == (b[0], b[2])
+            return same, (b"!json" in b[1], b"!flag" in b[1], named), None if same else (index, arguments, env, data, a, b)
 
         with ThreadPoolExecutor(options.jobs) as pool:
             results = list(pool.map(one, range(options.count), chunksize=1))
@@ -186,7 +191,8 @@ def main():
         shutil.rmtree(top)
     bad = [detail for same, _, detail in results if not same]
     print(f"{'FAIL' if bad else 'ok  '} seed {options.seed}: {len(results)} runs of both programs, {len(bad)} differ "
-          f"({sum(k[0] for _, k, _ in results)} with malformed JSON, {sum(k[1] for _, k, _ in results)} with a bad flag)")
+          f"({sum(k[0] for _, k, _ in results)} with malformed JSON, {sum(k[1] for _, k, _ in results)} with a bad flag, "
+          f"{sum(k[2] for _, k, _ in results)} --help or --version)")
     for index, arguments, env, data, a, b in bad[:4]:
         print(f"  case {index} {arguments} {env}\n    {data[:600]!r}\n    port   {a}\n    zig    {b}")
     sys.exit(bool(bad))

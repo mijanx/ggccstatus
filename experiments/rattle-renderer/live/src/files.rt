@@ -95,7 +95,12 @@ fn branch_of(directory: &[u8]) -> Vec<u8> {
 #[unconfined]
 #[partial]
 fn branch_from(directory: &[u8], named: &[u8]) -> Vec<u8> {
-    if git::is_absolute(named) { branch_of(named) } else { branch_of(&git::join(directory, named)) }
+    if git::is_absolute(named) {
+        return branch_of(named);
+    }
+    // Empty if it is too long. Then there is no branch, and not the one that /HEAD names.
+    let path = git::join(directory, named);
+    if path.len() == 0 { Vec::new() } else { branch_of(&path) }
 }
 
 /// The branch of the repository that holds a directory, or nothing. The variables are GIT_DIR and

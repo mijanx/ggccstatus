@@ -19,7 +19,7 @@ fetch() { # URL SHA256 FILE
   [ -f "$W/dl/$3" ] || curl -fsSL -o "$W/dl/$3" "$1"
   echo "$2  $W/dl/$3" | sha256sum -c - >&2
 }
-fetch https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init "$RUSTUP_SHA" rustup-init
+fetch https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init "$RUSTUP_SHA" rustup-init
 fetch https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64 "$BAZELISK_SHA" bazelisk
 install -m 755 "$W/dl/bazelisk" "$W/bin/bazelisk"; chmod +x "$W/dl/rustup-init"
 if [ ! -d "$W/rattle/.git" ]; then

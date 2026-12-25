@@ -1,0 +1,4 @@
+zig              5.08 us of CPU a line (median of 20; least 4.76, most 6.69)
+rattle          14.54 us of CPU a line (median of 20; least 12.41, most 18.11)
+blood-static     6.12 us of CPU a line (median of 20; least 5.53, most 7.61)
+blood-default    4.02 us of CPU a line (median of 20; least 3.53, most 6.73)
