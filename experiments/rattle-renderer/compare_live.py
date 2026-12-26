@@ -27,7 +27,10 @@ WORDS = ["a", "main", "/", "\\\\", "\\/", " ", "é", "项", "😀", "\\u00e9", "
 
 # How --help and --version start: the two programs name themselves differently.
 NAMES = {(b"ggccstatus (Rattle exp", b"ggccstatus - sta"), (b"ggccstatus 1.1.0-rattl", b"ggccstatus 1.1.0"),
-         (b"ggccstatus (Blood expe", b"ggccstatus - sta"), (b"ggccstatus 1.1.0-blood", b"ggccstatus 1.1.0")}
+         (b"ggccstatus (Blood expe", b"ggccstatus - sta"), (b"ggccstatus 1.1.0-blood", b"ggccstatus 1.1.0"),
+         (b"ggccstatus (C experime", b"ggccstatus - sta"), (b"ggccstatus 1.1.0-c-exp", b"ggccstatus 1.1.0"),
+         (b"ggccstatus (C++ experi", b"ggccstatus - sta"), (b"ggccstatus 1.1.0-cpp-e", b"ggccstatus 1.1.0"),
+         (b"ggccstatus (assembly e", b"ggccstatus - sta"), (b"ggccstatus 1.1.0-asm-e", b"ggccstatus 1.1.0")}
 
 
 def text(r):
