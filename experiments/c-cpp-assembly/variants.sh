@@ -10,14 +10,15 @@ build() {  # NAME SOURCE COMPILER FLAG...
   "$@" "${bare[@]}" -c "$here/$source" -o "$work/$name.o"
   gcc -no-pie -static -nostdlib -s "$work/$name.o" "$here/build/start.o" -o "$work/bin/$name"
 }
+jobs=()
 for level in -O2 -O3 "-O2 -march=x86-64-v3"; do
   for compiler in gcc clang; do
     [ "$compiler" = gcc ] && cpp=(g++) || cpp=(clang --driver-mode=g++)
-    build "c $compiler $level" statusline.c "$compiler" -std=gnu23 $level &
-    build "c++ $compiler $level" statusline.cpp "${cpp[@]}" -std=c++23 -fno-exceptions -fno-rtti $level &
+    build "c $compiler $level" statusline.c "$compiler" -std=gnu23 $level & jobs+=($!)
+    build "c++ $compiler $level" statusline.cpp "${cpp[@]}" -std=c++23 -fno-exceptions -fno-rtti $level & jobs+=($!)
   done
 done
-wait
+for job in "${jobs[@]}"; do wait "$job"; done
 for mode in ReleaseSafe ReleaseFast; do for cpu in x86_64 x86_64_v3; do
   "$zig" build-exe zig-out/helpers/source/rattle_bench.zig -O $mode -fstrip -fsingle-threaded -target x86_64-linux -mcpu=$cpu \
     --cache-dir .zig-cache --global-cache-dir .zig-cache/global -femit-bin="$work/bin/zig $mode $cpu"

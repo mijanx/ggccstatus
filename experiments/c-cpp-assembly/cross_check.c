@@ -33,18 +33,20 @@ static u8 *guarded(size_t size) {
     return at + pages - size;
 }
 
-static char doc[1 << 20];
+enum { MOST_JSON = 1 << 19 };
+static char *doc;  // not a large array here: that would lie behind the assembly's tables and hide a read past their end
 static size_t length;
 static const i64 NOW = 1796341000;
 
-static void add_bytes(const void *from, size_t size) { if (length + size < sizeof doc / 2) { memcpy(doc + length, from, size); length += size; } }
+static void add_bytes(const void *from, size_t size) { if (length + size < MOST_JSON) { memcpy(doc + length, from, size); length += size; } }
 static void add(const char *text) { add_bytes(text, strlen(text)); }
 
 static const char *numbers[] = {"0", "-0", "5", "23.5", "23.49", "49.5", "79.4999", "100", "99.5", "250", "-1", "1e2", "1.5E1", "5e-1", "1e999", "-1e999", "1e-999",
     "0.49999999999999994", "0.5", "123456789012345678901234567890e-28", "0.00000000000000000000000012e25", "1e15", "1e15000", "999999999999999.5",
     "1000000000000001", "1.796355e9", "17963550000e-1", "1e12", "1000000000001", "01", "1e+3", "1e-2", "3293507", "9007199254740993", "4.35e1", "null",
     "true", "\"7\"", "[1]", "{}", "18446744073709551616", "9999999999999999999", "9999999999999999999e-18", "9223372036854775809e-17", "1e308", "17e307", "18e307",
-    "2e308", "1e400", "1e401", "1e-400", "1e-401", "1e22", "1e23", "123e-23", "123e-22", "5e-324", "1e99999999999"};
+    "2e308", "1e400", "1e401", "1e-400", "1e-401", "1e22", "1e23", "123e-23", "123e-22", "5e-324", "1e99999999999",
+    "59999", "60000", "3599999", "3600000", "86399999", "86400000", "86400999"};
 static const char *bad_numbers[] = {"1.", ".5", "-", "1e", "+1", "1.5.2", "12a", "--1", "1e+", "0x1", "1:", "tr\"ue", "nu[ll", ""};
 static const char *words[] = {"a", "main", "/", "/", "\\\\", "\\/", " ", "é", "项", "😀", "\\u00e9", "\\ud83d\\ude00", "\\ud83d", "\\udc00x", "\\u202e", "\\u0000", "\\u001b[31m",
     "\\n", "\\t", "\\b", "\\f", "\\r", "\\\"", "\xE2\x80\x8B", ".claude", ".claude-", "feature", "-", "\\uD83Dx", "e\xCC\x81", "\x07", "~", "\xff", "\xe2\x80", "\xc2", "\xed\xa0\x80",
@@ -80,7 +82,7 @@ static void add_number(void) {
     add(text);
 }
 static void add_reset(void) {
-    static const i64 near[] = {0, 0, 9000, 18000, 18060, 302400, 604800, 604860};
+    static const i64 near[] = {0, 0, 60, 3600, 86400, 9000, 18000, 18060, 302400, 604800, 604860};
     char text[40];
     if (chance(15)) { add_number(); return; }
     i64 left = chance(50) ? PICK(near) + below(261) - 130 : (i64)below(chance(50) ? 18100 : 700000) - 100;
@@ -117,7 +119,15 @@ static void add_object(const struct member *members, u32 count) {
             static const char *near[] = {"used_percentages", "used_percentag", "i", "idx", "Cwd", "cw", "versio\\u006e", "", "five_hours", "leve", "branches", "\\\"", "total_lines", "\xff"};
             if (!is_first) add(",");
             is_first = false;
-            add("\""); add(PICK(near)); add("\":"); add_junk(0);
+            add("\"");
+            if (below(4000)) add(PICK(near));
+            else {  // one of ours and then 256 letters or a multiple, so that the last byte of the length is right
+                static char letters[256];
+                memset(letters, 'x', sizeof letters);
+                add(m->name);
+                for (u32 times = 1 + below(1500); times--;) add_bytes(letters, sizeof letters);
+            }
+            add("\":"); add_junk(0);
         }
     }
     add(space); add("}");
@@ -224,7 +234,7 @@ static bool code_point(u32 c) {
 
 int main(int count, char **arguments) {
     if (count != 4) { fputs("usage: cross_check random SEED COUNT | codepoints FROM TO\n", stderr); return 2; }
-    in_end = guarded(sizeof doc / 2) + sizeof doc / 2;
+    doc = (char *)guarded(MOST_JSON); in_end = guarded(MOST_JSON) + MOST_JSON;
     home_end = guarded(MOST_PATH) + MOST_PATH; config_end = guarded(MOST_PATH) + MOST_PATH; branch_end = guarded(128) + 128;
     for (int i = 0; i <= PORTS; i++) outs[i] = guarded(MOST_OUTPUT);
     u64 a = strtoull(arguments[2], 0, 0), b = strtoull(arguments[3], 0, 0);

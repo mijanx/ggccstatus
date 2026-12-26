@@ -34,7 +34,7 @@ On Linux (Ubuntu 26.04 on an AMD Ryzen AI Max+ 395, through `/bin/sh`, 1000 inte
 
 ### Compared with ports to other languages
 
-As an experiment, the Linux version was also ported to C, C++, hand-written assembly and two new languages, [Rattle](https://github.com/anthropics/rattle) and [Blood](https://github.com/anomalyco/blood). Every port printed the same line as ggccstatus on every random input tried. Same machine as above, 10,000 interleaved runs of each on version 1.1.0. The machine was very busy this time, so compare the rows and not with the tables above:
+As an experiment, the Linux version was also ported to C, C++, hand-written assembly and two new languages, [Rattle](https://github.com/anthropics/rattle) and [Blood](https://github.com/anomalyco/blood). Every port printed the same line as ggccstatus on every random input tried. The Rattle and Blood ports are compiled for newer processors (x86-64-v3), the others for any x86-64. Same machine as above, 10,000 interleaved runs of each on version 1.1.0. The machine was very busy this time, so compare the rows and not with the tables above:
 
 | | Median per render | Run directly | CPU time | Peak memory | Size |
 |---|---|---|---|---|---|

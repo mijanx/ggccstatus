@@ -350,7 +350,8 @@ object:
 2:  mov rax, [r10]
     test rax, rax
     jz 7f                       // not one of ours
-    cmp cl, [r10 + 18]
+    movzx r9d, byte ptr [r10 + 18]
+    cmp rcx, r9
     jne 6f
     cmp rcx, 8                  // the same size: compare the ends of the two, which overlap
     jb 4f
@@ -374,9 +375,7 @@ object:
     cmp dl, [r10 + r9 + 19]
     je 3b
     jmp 6b
-5:  cmp rcx, 24                 // cl was compared: a longer key can't be ours
-    jae 6b
-    mov rdx, [r10 + 8]
+5:  mov rdx, [r10 + 8]
     movzx ecx, word ptr [r10 + 16]
     push rbx
     call rax

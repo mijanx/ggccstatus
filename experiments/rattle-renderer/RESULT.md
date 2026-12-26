@@ -52,7 +52,7 @@ By Rattle's own threat model: AnTT's kernel, elaborator and cache; the front end
 | Every code point, U+0000 to U+10FFFF, against Zig | All equal |
 | 15 versions broken on purpose (`refuses.py`) | All refused; the unbroken copy builds |
 | Malformed frames: 5,000 random and 4 by hand | All refused with status 2, no crash |
-| Whole programs, Rattle against Zig, on random and damaged JSON, flags, environments and repositories (`compare_live.py`), both builds | 60,000 of 60,000 equal, but for the program's name in `--help` and `--version` |
+| Whole programs, Rattle against Zig, on random and damaged JSON, flags, environments and repositories (`compare_live.py`), both builds | 60,000 of 60,000 equal, but for the text of `--help` and `--version` |
 | A relative `GIT_DIR` that makes the path too long (`../long_git_dir.sh`) | No branch, as in Zig |
 | The repository's end-to-end suite on the proved programs, both builds (`e2e.py`) | 243 of 245 pass. The other two trigger a panic by a test hook, which Rattle's has not |
 | A HEAD file that belongs to root | Never opened, by either program |

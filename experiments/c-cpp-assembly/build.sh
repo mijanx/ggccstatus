@@ -16,22 +16,23 @@ asm=(gcc -c -x assembler-with-cpp)
 sanitize=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all)
 
 "${c[@]}" "${bare[@]}" -c start.c -o build/start.o
+jobs=()  # each is waited for by its number: a plain "wait" hides a compile that failed
 for kind in "" -hooks -bench; do
   case "$kind" in "") define=();; -hooks) define=(-DHOOKS);; -bench) define=(-DBENCH);; esac
-  "${c[@]}" -s "${define[@]}" statusline.c -o "build/c$kind" &
-  "${cpp[@]}" -s "${define[@]}" statusline.cpp -o "build/cpp$kind" &
+  "${c[@]}" -s "${define[@]}" statusline.c -o "build/c$kind" & jobs+=($!)
+  "${cpp[@]}" -s "${define[@]}" statusline.cpp -o "build/cpp$kind" & jobs+=($!)
   { "${c[@]}" "${bare[@]}" "${define[@]}" -c statusline.c -o "build/c-static$kind.o"
-    "${link[@]}" "build/c-static$kind.o" build/start.o -o "build/c-static$kind"; } &
+    "${link[@]}" "build/c-static$kind.o" build/start.o -o "build/c-static$kind"; } & jobs+=($!)
   { "${cpp[@]}" "${bare[@]}" -fno-exceptions -fno-rtti "${define[@]}" -c statusline.cpp -o "build/cpp-static$kind.o"
-    "${link[@]}" "build/cpp-static$kind.o" build/start.o -o "build/cpp-static$kind"; } &
+    "${link[@]}" "build/cpp-static$kind.o" build/start.o -o "build/cpp-static$kind"; } & jobs+=($!)
   { "${asm[@]}" "${define[@]}" statusline.S -o "build/asm$kind.o"
-    "${link[@]}" "build/asm$kind.o" -o "build/asm$kind"; } &
+    "${link[@]}" "build/asm$kind.o" -o "build/asm$kind"; } & jobs+=($!)
 done
-"${c[@]}" "${sanitize[@]}" -DHOOKS statusline.c -o build/c-sanitize &
-"${cpp[@]}" "${sanitize[@]}" -DHOOKS statusline.cpp -o build/cpp-sanitize &
-for job in $(jobs -p); do wait "$job"; done
+"${c[@]}" "${sanitize[@]}" -DHOOKS statusline.c -o build/c-sanitize & jobs+=($!)
+"${cpp[@]}" "${sanitize[@]}" -DHOOKS statusline.cpp -o build/cpp-sanitize & jobs+=($!)
+for job in "${jobs[@]}"; do wait "$job"; done
 
-[ -e "$root/zig-out/helpers/line.a" ] || bash "$root/experiments/zig-helpers/build.sh"
+bash "$root/experiments/zig-helpers/build.sh"  # every time, so that the ports are never compared with an older Zig program
 "${asm[@]}" -DLIBRARY statusline.S -o build/check-asm.o
 for kind in "" -sanitize; do
   [ -z "$kind" ] && extra=() || extra=("${sanitize[@]}")
