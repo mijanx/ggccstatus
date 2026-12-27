@@ -10,7 +10,7 @@ Blood calls itself "early pre-alpha". Its ownership checker has known gaps and, 
 
 | Check | Result |
 |---|---|
-| Whole programs against Zig, on random and damaged JSON, flags, environments and repositories | 70,000 of 70,000 equal, in three builds, but for the program's name in `--help` and `--version` |
+| Whole programs against Zig, on random and damaged JSON, flags, environments and repositories | 70,000 of 70,000 equal, in three builds, but for the text of `--help` and `--version` |
 | A relative `GIT_DIR` that makes the path too long (`../long_git_dir.sh`) | No branch, as in Zig |
 | 10,000 of those with AddressSanitizer | No memory error |
 | The repository's end-to-end suite, golden files included, on both builds | 243 of 245 pass. The other two trigger a panic by a test hook, which this port has not. It ran without `GGCC_E2E_SUDO=1`, so its own checks of repositories that belong to another user did not run |
@@ -40,7 +40,7 @@ bash $B/build.sh ENV_FILE
 bash experiments/long_git_dir.sh $B/build/static
 python3 -I experiments/rattle-renderer/e2e.py $B/build/static $B/build/static-hooks
 python3 -I experiments/rattle-renderer/e2e.py $B/build/ggccstatus $B/build/hooks
-for p in static-hooks hooks hooks-asan; do      # the last one ran 10,000 times for the table above
+for p in static-hooks hooks hooks-asan; do      # for the table above, --count 10000 for hooks-asan
   python3 -I experiments/rattle-renderer/compare_live.py $B/build/$p zig-out/bin/ggccstatus-testhooks --count 30000
 done
 ```
